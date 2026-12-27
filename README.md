@@ -97,9 +97,15 @@ JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
 app/                           Android 应用
   src/main/java/app/dfumac/
     MainActivity.java          WebView 容器与 window.DFU 桥接（JS ↔ Java）
-    Core.java                  USB 监视、固件查询/下载/导入、恢复流程
+    Core.java                  门面：装配子系统、响应 Web UI 的 JSON API
+    UsbMonitor.java            USB 轮询、权限申请、DFU 设备信息
+    FirmwareApi.java           ipsw.me 固件查询与本机 IPSW 管理
+    DownloadManager.java       IPSW 下载（断点续传）与导入
+    RestoreManager.java        恢复流程与进度
     Engine.java                libdfuengine.so 的 JNI 声明
     EngineService.java         前台服务，保持进程存活
+    LogStore.java              Web UI 增量拉取用的日志缓冲
+    Util.java                  各子系统共用的小工具
   src/main/assets/index.html   单页 UI
   src/main/res/                图标、主题、字符串、USB 设备过滤（xml/device_filter.xml）
 native/

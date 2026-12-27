@@ -17,6 +17,7 @@ import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import android.window.OnBackInvokedDispatcher;
 
 public class MainActivity extends Activity {
     private WebView web;
@@ -122,18 +123,28 @@ public class MainActivity extends Activity {
             return WindowInsets.CONSUMED;
         });
         setContentView(root);
+        // Android 13+ 走预测性返回回调；更早版本仍走 onBackPressed
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
         web.loadUrl("file:///android_asset/index.html");
     }
 
-    @Override
-    public void onBackPressed() {
+    /** 返回键：优先回退网页历史；恢复进行中则退到后台，而不是关闭应用。 */
+    private void handleBack() {
         if (web.canGoBack()) {
             web.goBack();
         } else if (core.isBusy()) {
             moveTaskToBack(true);  // 绝不在恢复进行中关闭应用
         } else {
-            super.onBackPressed();
+            finish();
         }
+    }
+
+    @Override
+    public void onBackPressed() {
+        handleBack();
     }
 
     @Override
