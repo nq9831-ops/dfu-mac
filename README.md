@@ -204,6 +204,14 @@ docs/                          截图
   - CI 增加 `lintRelease` 与 `apksigner verify`，静态检查或签名异常会阻断产物。
 - versionName `1.0.4`，versionCode `5`。
 
+### 1.0.5
+
+- **修复 1.0.4 引入的 USB 事件风暴**：1.0.4 用 `UsbDevice` 对象身份判断"同一 bus/addr 重新枚举"，
+  但 `UsbManager.getDeviceList()` 每次调用都会新建对象，导致每 400 ms 误报一次重新枚举，
+  不断向 libusb 补发断开/连接事件。Port DFU 阶段因此在设备刚断开时就判成"没有回来"并退出 -2。
+  现在改为比较 **PID**（`f014 → 1881 → 1281`），且只有真正处于已连接状态时才补发断开事件。
+- versionName `1.0.5`，versionCode `6`。
+
 ## 从源码构建
 
 环境要求：JDK 17+，Android SDK（NDK r30、platform 36），以及

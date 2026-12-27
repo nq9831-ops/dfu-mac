@@ -47,8 +47,8 @@ final class UsbMonitor {
     private final Set<String> permissionAsked = new HashSet<>();
     private final Map<String, Long> firstSeen = new HashMap<>();
     private final Map<String, Long> lastAsk = new HashMap<>();
-    /** 上一次轮询看到的 UsbDevice 实例：同一个 bus/addr 被重新枚举时实例会变。 */
-    private final Map<String, UsbDevice> instances = new HashMap<>();
+    /** 上一次轮询看到的 PID：同一 bus/addr 被重新枚举时 PID 会变（f014 → 1881 → 1281）。 */
+    private final Map<String, Integer> pids = new HashMap<>();
     private JSONObject device;
     /** 上次写进日志的设备摘要，用于只在设备信息变化时输出一行。 */
     private String deviceSummary;
@@ -122,25 +122,32 @@ final class UsbMonitor {
             for (UsbDevice d : usb.getDeviceList().values()) {
                 if (d.getVendorId() == APPLE_VID) now.put(d.getDeviceName(), d);
             }
-            // 设备可能在同一 bus/addr 上重新枚举（DFU → Recovery），名字不变但 UsbDevice
-            // 实例会换。若不补发断开/连接事件，libusb 就永远看不到新设备，idevicerestore
-            // 会误判成“设备没有重新连接”。
+            // 设备可能在同一 bus/addr 上重新枚举（Port DFU → DFU → Recovery），这时名字不变、
+            // 只有 PID 会变。注意 UsbManager.getDeviceList() 每次调用都会新建 UsbDevice 对象，
+            // 不能用对象身份比较（那会每个轮询周期都误判一次重新枚举）。
             List<String> replaced = new ArrayList<>();
             List<String> discovered = new ArrayList<>();
             synchronized (this) {
                 for (Map.Entry<String, UsbDevice> e : now.entrySet()) {
-                    UsbDevice old = instances.get(e.getKey());
-                    if (old != null && old != e.getValue()) replaced.add(e.getKey());
-                    else if (old == null && !devices.containsKey(e.getKey())) discovered.add(e.getKey());
+                    Integer oldPid = pids.get(e.getKey());
+                    if (oldPid == null) {
+                        discovered.add(e.getKey());
+                    } else if (oldPid != e.getValue().getProductId()) {
+                        replaced.add(e.getKey());
+                    }
                 }
-                instances.clear();
-                instances.putAll(now);
+                pids.clear();
+                for (Map.Entry<String, UsbDevice> e : now.entrySet()) {
+                    pids.put(e.getKey(), e.getValue().getProductId());
+                }
             }
             for (String name : replaced) {
+                if (!attached.remove(name)) continue;
                 int[] ba = busAddr(name);
                 if (ba != null) Engine.nativeDeviceDetached(ba[0], ba[1]);
-                attached.remove(name);
-                log.add("[USB] 重新枚举 " + name + "（模式或标识已变化）");
+                UsbDevice d = now.get(name);
+                log.add(String.format("[USB] 重新枚举 %s（PID 变为 %04x）", name,
+                        d == null ? 0 : d.getProductId()));
             }
             for (String name : discovered) {
                 UsbDevice d = now.get(name);
