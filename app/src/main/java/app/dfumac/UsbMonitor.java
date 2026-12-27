@@ -31,6 +31,8 @@ final class UsbMonitor {
     static final int APPLE_VID = 0x05AC;
     /** 请求 USB 权限前的延迟：Android 可能会先弹出自带的“打开方式”提示。 */
     private static final long PERMISSION_DELAY_MS = 2000;
+    /** 恢复进行中重复申请权限的间隔：设备每次重新枚举都会换成未授权的新实例。 */
+    private static final long PERMISSION_RETRY_MS = 10000;
     private static final String ACTION_USB_PERMISSION = "app.dfumac.USB_PERMISSION";
 
     private final Context ctx;
@@ -43,6 +45,9 @@ final class UsbMonitor {
     private final Set<String> attached = new HashSet<>();           // 已上报给 libusb 的设备
     private final Set<String> permissionAsked = new HashSet<>();
     private final Map<String, Long> firstSeen = new HashMap<>();
+    private final Map<String, Long> lastAsk = new HashMap<>();
+    /** 上一次轮询看到的 UsbDevice 实例：同一个 bus/addr 被重新枚举时实例会变。 */
+    private final Map<String, UsbDevice> instances = new HashMap<>();
     private JSONObject device;
     /** 上次写进日志的设备摘要，用于只在设备信息变化时输出一行。 */
     private String deviceSummary;
@@ -99,6 +104,7 @@ final class UsbMonitor {
     synchronized void requestPermissionAgain() {
         permissionAsked.clear();
         firstSeen.clear();
+        lastAsk.clear();
     }
 
     /** 恢复开始后 USB 被 idevicerestore 独占，清掉过期信息，避免界面继续显示旧状态。 */
@@ -113,11 +119,25 @@ final class UsbMonitor {
             for (UsbDevice d : usb.getDeviceList().values()) {
                 if (d.getVendorId() == APPLE_VID) now.put(d.getDeviceName(), d);
             }
+            // 设备可能在同一 bus/addr 上重新枚举（DFU → Recovery），名字不变但 UsbDevice
+            // 实例会换。若不补发断开/连接事件，libusb 就永远看不到新设备，idevicerestore
+            // 会误判成“设备没有重新连接”。
+            List<String> replaced = new ArrayList<>();
             List<String> discovered = new ArrayList<>();
             synchronized (this) {
-                for (String name : now.keySet()) {
-                    if (!devices.containsKey(name)) discovered.add(name);
+                for (Map.Entry<String, UsbDevice> e : now.entrySet()) {
+                    UsbDevice old = instances.get(e.getKey());
+                    if (old != null && old != e.getValue()) replaced.add(e.getKey());
+                    else if (old == null && !devices.containsKey(e.getKey())) discovered.add(e.getKey());
                 }
+                instances.clear();
+                instances.putAll(now);
+            }
+            for (String name : replaced) {
+                int[] ba = busAddr(name);
+                if (ba != null) Engine.nativeDeviceDetached(ba[0], ba[1]);
+                attached.remove(name);
+                log.add("[USB] 重新枚举 " + name + "（模式或标识已变化）");
             }
             for (String name : discovered) {
                 UsbDevice d = now.get(name);
@@ -126,6 +146,7 @@ final class UsbMonitor {
                             d.getProductId(), usb.hasPermission(d) ? "已授权" : "未授权"));
                 }
             }
+            boolean restoring = isRestoring.getAsBoolean();
             Map<String, Boolean> status = new HashMap<>();
             for (UsbDevice d : now.values()) {
                 String name = d.getDeviceName();
@@ -139,20 +160,26 @@ final class UsbMonitor {
                         attached.add(name);
                     }
                 } else if (!perm) {
-                    // permissionAsked / firstSeen 也会被 JS 线程（“再次请求权限”）访问，统一加锁
+                    // permissionAsked / firstSeen / lastAsk 也会被 JS 线程（“再次请求权限”）访问，统一加锁
+                    long nowMs = System.currentTimeMillis();
                     boolean ask = false;
+                    boolean retry = false;
                     synchronized (this) {
-                        if (!permissionAsked.contains(name)) {
-                            Long seen = firstSeen.get(name);
-                            if (seen == null) {
-                                firstSeen.put(name, System.currentTimeMillis());
-                            } else if (System.currentTimeMillis() - seen >= PERMISSION_DELAY_MS) {
+                        Long seen = firstSeen.get(name);
+                        if (seen == null) {
+                            firstSeen.put(name, nowMs);
+                        } else if (nowMs - seen >= PERMISSION_DELAY_MS) {
+                            Long prev = lastAsk.get(name);
+                            // 恢复过程中设备会被反复重新枚举，用户很容易错过弹窗，因此持续重试
+                            if (prev == null || (restoring && nowMs - prev >= PERMISSION_RETRY_MS)) {
+                                retry = prev != null;
+                                lastAsk.put(name, nowMs);
                                 permissionAsked.add(name);
                                 ask = true;
                             }
                         }
                     }
-                    if (ask) requestPermission(d);
+                    if (ask) requestPermission(d, retry);
                 }
             }
             for (String name : new HashSet<>(attached)) {
@@ -166,6 +193,7 @@ final class UsbMonitor {
             synchronized (this) {
                 permissionAsked.retainAll(now.keySet());
                 firstSeen.keySet().retainAll(now.keySet());
+                lastAsk.keySet().retainAll(now.keySet());
                 devices.clear();
                 devices.putAll(status);
             }
@@ -173,9 +201,9 @@ final class UsbMonitor {
         }
     }
 
-    private void requestPermission(UsbDevice d) {
-        log.add(String.format("[USB] 申请 %s（%04x:%04x）的权限：请在弹窗中勾选“一律允许”",
-                d.getDeviceName(), d.getVendorId(), d.getProductId()));
+    private void requestPermission(UsbDevice d, boolean retry) {
+        log.add(String.format("[USB] 申请 %s（%04x:%04x）的权限：请在弹窗中勾选“一律允许”%s",
+                d.getDeviceName(), d.getVendorId(), d.getProductId(), retry ? "（重试）" : ""));
         if (isRestoring.getAsBoolean()) {
             Vibrator v = ctx.getSystemService(Vibrator.class);
             if (v != null) v.vibrate(VibrationEffect.createWaveform(new long[] {0, 400, 200, 400}, -1));

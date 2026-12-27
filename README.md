@@ -171,14 +171,24 @@ docs/                          截图
 
 ### 1.0.3
 
+- **Port DFU 阶段的两个真实缺陷**（对应 A18 Pro 机型"iBSS 上传 100% 后 Mac 直接退出 DFU"）：
+  - 上游 #841：Port DFU 分支在发送 Ace3 后没有持有 `device_event_mutex` 就
+    `cond_wait_timeout()`/`mutex_unlock()`，属于未定义行为，断开/重连事件可能被漏掉。
+    现在与恢复流程一致：先加锁再发送、等待。
+  - Port DFU 上报的 ECID 是一次性的，真实设备重新出现时 ECID 会变。若断开事件没带上
+    Port DFU 模式，`client->ecid` 会停在旧值：设备重连被忽略，iBSS 也会按错误 ECID 签名，
+    设备拒绝启动并直接重启。现在设备已断开/仍处于 Port DFU 时采用新出现的 ECID，并记录
+    `Device ECID changed from … to …`。
 - **日志与排查增强**（针对"上传 100% 之后静默卡住"）：
   - iBSS/iBEC 之后的等待改为分片等待，每 30 秒输出一次 `still waiting, up to N s left`，
     设备模式一变立刻打印 `device is now in X mode after N s`，不再出现长时间无输出的空白；
   - USB 层记录每一次枚举（`发现 /dev/bus/usb/001/002（05ac:f014）未授权`）、权限授予/拒绝、
-    `设备信息：Mac17,5（DFU）…` 的变化以及断开；
+    同一 bus/addr 的重新枚举（`重新枚举 …`）、`设备信息：Mac17,5（DFU）…` 变化以及断开；
+  - 恢复过程中若设备以未授权状态重新出现，每 10 秒重试一次权限请求并震动提醒；
   - 恢复开始时清掉过期设备信息，界面显示"Mac 已暂时断开，等待它重新连接（最多 3 分钟）"；
   - 应用自己产生的日志行自动补时间戳，便于和原生库输出对齐成一条时间线。
-- Port DFU 阶段新增 `Port DFU identity matched: bdid 0x…, cpid 0x…`，便于核对机型与固件是否匹配。
+- Port DFU 阶段新增 `Port DFU identity matched: bdid 0x…, cpid 0x…` 与重连后的
+  `Device is back in DFU mode, ECID …`，便于核对机型与固件是否匹配。
 - versionName `1.0.3`，versionCode `4`。
 
 ## 从源码构建
