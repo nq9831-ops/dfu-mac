@@ -96,14 +96,21 @@ final class UsbMonitor {
                         Engine.nativeDeviceAttached(ba[0], ba[1]);
                         attached.add(name);
                     }
-                } else if (!perm && !permissionAsked.contains(name)) {
-                    Long seen = firstSeen.get(name);
-                    if (seen == null) {
-                        firstSeen.put(name, System.currentTimeMillis());
-                    } else if (System.currentTimeMillis() - seen >= PERMISSION_DELAY_MS) {
-                        permissionAsked.add(name);
-                        requestPermission(d);
+                } else if (!perm) {
+                    // permissionAsked / firstSeen 也会被 JS 线程（“再次请求权限”）访问，统一加锁
+                    boolean ask = false;
+                    synchronized (this) {
+                        if (!permissionAsked.contains(name)) {
+                            Long seen = firstSeen.get(name);
+                            if (seen == null) {
+                                firstSeen.put(name, System.currentTimeMillis());
+                            } else if (System.currentTimeMillis() - seen >= PERMISSION_DELAY_MS) {
+                                permissionAsked.add(name);
+                                ask = true;
+                            }
+                        }
                     }
+                    if (ask) requestPermission(d);
                 }
             }
             for (String name : new HashSet<>(attached)) {
@@ -114,9 +121,9 @@ final class UsbMonitor {
                     log.add("[USB] 已断开 " + name);
                 }
             }
-            permissionAsked.retainAll(now.keySet());
-            firstSeen.keySet().retainAll(now.keySet());
             synchronized (this) {
+                permissionAsked.retainAll(now.keySet());
+                firstSeen.keySet().retainAll(now.keySet());
                 devices.clear();
                 devices.putAll(status);
             }

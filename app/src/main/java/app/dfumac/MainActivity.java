@@ -142,6 +142,8 @@ public class MainActivity extends Activity {
         }
     }
 
+    // Android 13+ 已在 onCreate 注册 OnBackInvokedCallback；这里只服务更早的系统
+    @SuppressLint("GestureBackNavigation")
     @Override
     public void onBackPressed() {
         handleBack();
