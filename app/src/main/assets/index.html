@@ -186,7 +186,9 @@ function renderDevice(s) {
     $("howto").open = false;
   } else if (s.restore.status === "running") {
     $("devTitle").textContent = "正在恢复…";
-    $("devSub").textContent = "过程中 Mac 会多次切换模式。";
+    $("devSub").textContent = usb.length
+      ? "Mac 已连接，正在切换模式。"
+      : "Mac 已暂时断开，等待它重新连接（最多 3 分钟），期间请勿拔线。";
   } else {
     $("devTitle").textContent = "没有处于 DFU 模式的 Mac";
     $("devSub").textContent = usb.some(u => !u.permission) ? "已连接 Apple 设备，需要授权。"

@@ -1,10 +1,13 @@
 package app.dfumac;
 
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
+import android.os.Build;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 
@@ -12,8 +15,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -39,6 +44,17 @@ final class UsbMonitor {
     private final Set<String> permissionAsked = new HashSet<>();
     private final Map<String, Long> firstSeen = new HashMap<>();
     private JSONObject device;
+    /** 上次写进日志的设备摘要，用于只在设备信息变化时输出一行。 */
+    private String deviceSummary;
+
+    private final BroadcastReceiver permissionResult = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            UsbDevice d = intent.getParcelableExtra(UsbManager.EXTRA_DEVICE);
+            boolean granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false);
+            log.add("[USB] 权限" + (granted ? "已授予 " : "被拒绝 ") + (d == null ? "未知设备" : d.getDeviceName()));
+        }
+    };
 
     UsbMonitor(Context ctx, UsbManager usb, LogStore log, BooleanSupplier isRestoring) {
         this.ctx = ctx;
@@ -48,6 +64,12 @@ final class UsbMonitor {
     }
 
     void start() {
+        IntentFilter f = new IntentFilter(ACTION_USB_PERMISSION);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ctx.registerReceiver(permissionResult, f, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            ctx.registerReceiver(permissionResult, f);
+        }
         Util.startThread("usb-monitor", this::monitorLoop);
         Util.startThread("device-poller", this::pollerLoop);
     }
@@ -76,6 +98,13 @@ final class UsbMonitor {
     /** 用户在界面点“再次请求权限”：清空记录，轮询线程会重新申请。 */
     synchronized void requestPermissionAgain() {
         permissionAsked.clear();
+        firstSeen.clear();
+    }
+
+    /** 恢复开始后 USB 被 idevicerestore 独占，清掉过期信息，避免界面继续显示旧状态。 */
+    synchronized void onRestoreStarted() {
+        device = null;
+        deviceSummary = null;
     }
 
     private void monitorLoop() {
@@ -83,6 +112,19 @@ final class UsbMonitor {
             Map<String, UsbDevice> now = new HashMap<>();
             for (UsbDevice d : usb.getDeviceList().values()) {
                 if (d.getVendorId() == APPLE_VID) now.put(d.getDeviceName(), d);
+            }
+            List<String> discovered = new ArrayList<>();
+            synchronized (this) {
+                for (String name : now.keySet()) {
+                    if (!devices.containsKey(name)) discovered.add(name);
+                }
+            }
+            for (String name : discovered) {
+                UsbDevice d = now.get(name);
+                if (d != null) {
+                    log.add(String.format("[USB] 发现 %s（%04x:%04x）%s", name, d.getVendorId(),
+                            d.getProductId(), usb.hasPermission(d) ? "已授权" : "未授权"));
+                }
             }
             Map<String, Boolean> status = new HashMap<>();
             for (UsbDevice d : now.values()) {
@@ -92,7 +134,7 @@ final class UsbMonitor {
                 if (perm && !attached.contains(name)) {
                     int[] ba = busAddr(name);
                     if (ba != null) {
-                        log.add(String.format("[USB] 已连接 %s（PID 0x%04x）", name, d.getProductId()));
+                        log.add(String.format("[USB] 已连接 %s（%04x:%04x）", name, d.getVendorId(), d.getProductId()));
                         Engine.nativeDeviceAttached(ba[0], ba[1]);
                         attached.add(name);
                     }
@@ -132,8 +174,9 @@ final class UsbMonitor {
     }
 
     private void requestPermission(UsbDevice d) {
+        log.add(String.format("[USB] 申请 %s（%04x:%04x）的权限：请在弹窗中勾选“一律允许”",
+                d.getDeviceName(), d.getVendorId(), d.getProductId()));
         if (isRestoring.getAsBoolean()) {
-            log.add("[USB] Android 正在请求使用 Mac 的权限：请同意该请求");
             Vibrator v = ctx.getSystemService(Vibrator.class);
             if (v != null) v.vibrate(VibrationEffect.createWaveform(new long[] {0, 400, 200, 400}, -1));
         }
@@ -170,11 +213,41 @@ final class UsbMonitor {
                         }
                     }
                 }
+                String summary = null;
+                boolean gone = false;
                 synchronized (this) {
                     device = info;
+                    if (info == null) {
+                        if (deviceSummary != null) {
+                            deviceSummary = null;
+                            gone = true;
+                        }
+                    } else {
+                        String s = describe(info);
+                        if (!s.equals(deviceSummary)) {
+                            deviceSummary = s;
+                            summary = s;
+                        }
+                    }
                 }
+                if (summary != null) log.add("[USB] 设备信息：" + summary);
+                else if (gone) log.add("[USB] 设备已不在 DFU/恢复模式");
             }
             Util.sleep(1500);
         }
+    }
+
+    /** 设备模式/型号/标识的一行摘要，用于判断设备是否换了模式重新出现。 */
+    private static String describe(JSONObject info) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(info.optString("NAME", info.optString("PRODUCT", "?")))
+          .append("（").append(info.optString("MODE", "?")).append("）");
+        String product = info.optString("PRODUCT");
+        if (!product.isEmpty()) sb.append(" · ").append(product);
+        String cpid = info.optString("CPID");
+        if (!cpid.isEmpty()) sb.append(" · CPID ").append(cpid);
+        String ecid = info.optString("ECID");
+        if (!ecid.isEmpty()) sb.append(" · ECID ").append(ecid);
+        return sb.toString();
     }
 }

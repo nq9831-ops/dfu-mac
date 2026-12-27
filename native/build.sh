@@ -207,7 +207,7 @@ fi
 # idevicerestore: on Android every time the Mac re-enumerates the user may have to accept a
 # USB permission prompt, so the reconnect timeouts (10–60 s) are raised to 3 minutes.
 apply_patch "$SRC/idevicerestore" "$HERE/patches/idevicerestore-android-timeouts.patch"
-grep -q "DFU_ANDROID: was 10000" "$SRC/idevicerestore/src/dfu.c" \
+grep -q "DFU_ANDROID: KIS" "$SRC/idevicerestore/src/dfu.c" \
   || { echo "Couldn't patch idevicerestore" >&2; exit 1; }
 
 LIBS_COMMON=(-limobiledevice-glue-1.0 -lplist-2.0)

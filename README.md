@@ -169,6 +169,18 @@ docs/                          截图
   同时为 iBSS 之后重开设备补上返回值检查，避免拿空句柄去取 ApNonce。
 - versionName `1.0.2`，versionCode `3`。
 
+### 1.0.3
+
+- **日志与排查增强**（针对"上传 100% 之后静默卡住"）：
+  - iBSS/iBEC 之后的等待改为分片等待，每 30 秒输出一次 `still waiting, up to N s left`，
+    设备模式一变立刻打印 `device is now in X mode after N s`，不再出现长时间无输出的空白；
+  - USB 层记录每一次枚举（`发现 /dev/bus/usb/001/002（05ac:f014）未授权`）、权限授予/拒绝、
+    `设备信息：Mac17,5（DFU）…` 的变化以及断开；
+  - 恢复开始时清掉过期设备信息，界面显示"Mac 已暂时断开，等待它重新连接（最多 3 分钟）"；
+  - 应用自己产生的日志行自动补时间戳，便于和原生库输出对齐成一条时间线。
+- Port DFU 阶段新增 `Port DFU identity matched: bdid 0x…, cpid 0x…`，便于核对机型与固件是否匹配。
+- versionName `1.0.3`，versionCode `4`。
+
 ## 从源码构建
 
 环境要求：JDK 17+，Android SDK（NDK r30、platform 36），以及

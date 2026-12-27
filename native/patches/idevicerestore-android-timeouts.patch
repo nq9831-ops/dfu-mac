@@ -1,34 +1,67 @@
 diff --git a/src/dfu.c b/src/dfu.c
-index b7f61e0..9253760 100644
+index b7f61e0..f35b5db 100644
 --- a/src/dfu.c
 +++ b/src/dfu.c
-@@ -473,6 +473,16 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+@@ -441,6 +441,29 @@ int dfu_send_iboot_stage1_components(struct idevicerestore_client_t* client, pli
+ 	return (err) ? -1 : 0;
+ }
+ 
++/* DFU_ANDROID: 手机上运行没有终端，一次静默等待 3 分钟会被使用者当成卡死。把等待切成
++ * 15 秒一片，每 30 秒以 INFO 级别输出剩余时间，设备模式一变就立刻返回。 */
++static void dfu_wait_for_mode_change(struct idevicerestore_client_t* client, unsigned int total_ms, const char* what)
++{
++	unsigned int waited = 0;
++	unsigned int next_report = 30000;
++	struct idevicerestore_mode_t* start = client->mode;
++
++	while (waited < total_ms && client->mode == start && !(client->flags & FLAG_QUIT)) {
++		unsigned int slice = (total_ms - waited < 15000) ? (total_ms - waited) : 15000;
++		cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, slice);
++		waited += slice;
++		if (client->mode != start) {
++			logger(LL_INFO, "%s: device is now in %s mode after %u s.\n", what, client->mode->string, waited / 1000);
++			break;
++		}
++		if (waited >= next_report && waited < total_ms) {
++			logger(LL_INFO, "%s: still waiting, up to %u s left.\n", what, (total_ms - waited) / 1000);
++			next_report += 30000;
++		}
++	}
++}
++
+ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_identity)
+ {
+ 	int mode = 0;
+@@ -471,8 +494,15 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+ 
+ 	if (client->build_major > 8) {
  		/* reconnect */
- 		logger(LL_DEBUG, "Waiting for device to disconnect...\n");
- 		cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
+-		logger(LL_DEBUG, "Waiting for device to disconnect...\n");
+-		cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
 +		/* DFU_ANDROID: KIS（"Debug USB"）设备在 iBSS 之后可能一直占用同一个 USB 连接、
 +		 * 不重新枚举，因此不会产生任何 USB 事件；Android 上用户还可能正在处理 USB 权限
-+		 * 弹窗。这里再多等一段时间（合计 3 分钟），仍无事件则按“同一连接切换”处理。 */
++		 * 弹窗。这里放宽到 3 分钟，并把等待过程写进应用日志。 */
++		logger(LL_INFO, "Waiting up to 180 s for the device to leave DFU mode after iBSS...\n");
++		dfu_wait_for_mode_change(client, 180000, "After iBSS");
 +		if (client->mode == MODE_DFU && !(client->flags & FLAG_QUIT)) {
-+			cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 170000); /* DFU_ANDROID: total 180000 */
-+			if (client->mode == MODE_DFU && !(client->flags & FLAG_QUIT)) {
-+				logger(LL_INFO, "Device kept the DFU connection after iBSS, assuming recovery mode.\n");
-+				client->mode = MODE_RECOVERY;
-+			}
++			logger(LL_INFO, "Device kept the DFU connection after iBSS, assuming recovery mode.\n");
++			client->mode = MODE_RECOVERY;
 +		}
  		/* A device in DFU over Debug USB (KIS) can keep that USB device
  		 * after iBSS and present recovery mode through it instead. */
  		if ((client->mode != MODE_UNKNOWN && client->mode != MODE_RECOVERY) || (client->flags & FLAG_QUIT)) {
-@@ -484,7 +494,7 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+@@ -483,8 +513,8 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+ 			return -1;
  		}
  		if (client->mode == MODE_UNKNOWN) {
- 			logger(LL_DEBUG, "Waiting for device to reconnect...\n");
+-			logger(LL_DEBUG, "Waiting for device to reconnect...\n");
 -			cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
-+			cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 180000); /* DFU_ANDROID: was 10000 */
++			logger(LL_INFO, "Device disconnected after iBSS; waiting up to 180 s for it to come back in DFU/recovery mode...\n");
++			dfu_wait_for_mode_change(client, 180000, "Waiting for the device to come back");
  		}
  		if ((client->mode != MODE_DFU && client->mode != MODE_RECOVERY) || (client->flags & FLAG_QUIT)) {
  			mutex_unlock(&client->device_event_mutex);
-@@ -494,7 +504,12 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+@@ -494,7 +524,12 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
  			return -1;
  		}
  		mutex_unlock(&client->device_event_mutex);
@@ -42,9 +75,12 @@ index b7f61e0..9253760 100644
  
  		/* get nonce */
  		unsigned char* nonce = NULL;
-@@ -648,15 +663,19 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+@@ -646,17 +681,21 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+ 		dfu_client_free(client);
+ 	}
  
- 	logger(LL_DEBUG, "Waiting for device to disconnect...\n");
+-	logger(LL_DEBUG, "Waiting for device to disconnect...\n");
++	logger(LL_INFO, "Waiting up to 10 s for the device to disconnect after %s...\n", (client->build_major > 8) ? "iBEC" : "iBSS");
  	cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
 -	if (client->mode != MODE_UNKNOWN || (client->flags & FLAG_QUIT)) {
 +	/* DFU_ANDROID: 与上游 e201b9f（iBSS 之后的等待）同理：KIS 设备可以不重新枚举
@@ -59,17 +95,25 @@ index b7f61e0..9253760 100644
 -	logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
 -	cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
 +	if (client->mode == MODE_UNKNOWN) {
-+		logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
-+		cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 180000); /* DFU_ANDROID: was 10000 */
++		logger(LL_INFO, "Device disconnected; waiting up to 180 s for it to come back in recovery mode...\n");
++		dfu_wait_for_mode_change(client, 180000, "Waiting for recovery mode");
 +	}
  	if (client->mode != MODE_RECOVERY || (client->flags & FLAG_QUIT)) {
  		mutex_unlock(&client->device_event_mutex);
  		if (!(client->flags & FLAG_QUIT)) {
 diff --git a/src/idevicerestore.c b/src/idevicerestore.c
-index 825e24c..93cd4ca 100644
+index 825e24c..4d7dec6 100644
 --- a/src/idevicerestore.c
 +++ b/src/idevicerestore.c
-@@ -896,7 +896,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+@@ -807,6 +807,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+ 			logger(LL_ERROR, "bdid 0x%x doesn't match USBPortController1,BoardID in build identity (0x%x)\n", pdfu_bdid, b_pdfu_bdid);
+ 			return -1;
+ 		}
++		logger(LL_INFO, "Port DFU identity matched: bdid 0x%x, cpid 0x%02x\n", pdfu_bdid, pdfu_cpid);
+ 
+ 		plist_t parameters = plist_new_dict();
+ 		plist_dict_set_item(parameters, "@USBPortController1,Ticket", plist_new_bool(1));
+@@ -896,7 +897,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  		}
  		dfu_client_free(client);
  		logger(LL_DEBUG, "Waiting for device to reconnect in DFU mode...\n");
@@ -78,7 +122,7 @@ index 825e24c..93cd4ca 100644
  		if (client->mode != MODE_DFU || (client->flags & FLAG_QUIT)) {
  			mutex_unlock(&client->device_event_mutex);
  			if (!(client->flags & FLAG_QUIT)) {
-@@ -1522,7 +1522,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+@@ -1522,7 +1523,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  		}
  		recovery_client_free(client);
  		logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
@@ -87,7 +131,7 @@ index 825e24c..93cd4ca 100644
  		if (client->mode != MODE_RECOVERY || (client->flags & FLAG_QUIT)) {
  			mutex_unlock(&client->device_event_mutex);
  			if (!(client->flags & FLAG_QUIT)) {
-@@ -1593,7 +1593,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+@@ -1593,7 +1594,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  	if (client->mode != MODE_RESTORE) {
  		mutex_lock(&client->device_event_mutex);
  		logger(LL_INFO, "Waiting for device to enter restore mode...\n");

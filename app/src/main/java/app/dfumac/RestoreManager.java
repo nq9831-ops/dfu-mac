@@ -65,6 +65,7 @@ final class RestoreManager {
             boolean force = debugForce
                     && (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             if (!usb.hasDevice() && !force) throw new IOException("未连接处于 DFU 模式的 Mac");
+            usb.onRestoreStarted();
             restore = idle();
             Util.put(restore, "status", "running");
             Util.put(restore, "step", dryRun ? "正在测试…" : "正在启动…");
