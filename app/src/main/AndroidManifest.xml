@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
-    <!-- Prerequisite for the connectedDevice service type (normal permission, no prompt) -->
+    <!-- connectedDevice 服务类型所需的前置权限（普通权限，无弹窗） -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
 
     <application
@@ -28,8 +28,8 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- When a Mac (or any Apple device) is plugged in, Android offers to open this app
-                 and, if the user ticks "Always", grants USB permission automatically -->
+            <!-- 当插入 Mac（或任何 Apple 设备）时，Android 会提议打开本应用；
+                 若用户勾选“一律”，系统会自动授予 USB 权限 -->
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>

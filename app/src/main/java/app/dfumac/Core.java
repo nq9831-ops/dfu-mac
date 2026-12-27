@@ -31,24 +31,24 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * App state and logic: watches USB, queries the Mac, downloads firmware and runs the restore.
- * The web UI (assets/index.html) talks to it through {@link #handle}, a small JSON API.
+ * 应用状态与核心逻辑：监听 USB、查询 Mac、下载固件并执行恢复。
+ * Web UI（assets/index.html）通过 {@link #handle} 这个小型 JSON API 与它通信。
  */
 final class Core implements Engine.Listener {
     static final int APPLE_VID = 0x05AC;
     private static final String IPSW_API = "https://api.ipsw.me/v4/device/";
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z]+\\d+,\\d+");
-    // Noise from other parts of the process that also write to stderr (WebView/Chromium, GPU)
+    // 进程中其他部分（WebView/Chromium、GPU）也会向 stderr 写入的噪音日志
     private static final Pattern NOISE_LOG = Pattern.compile(
             "^(\\[(\\d+/\\d+\\.\\d+:)?(INFO|WARNING|ERROR|VERBOSE\\d*):|s_gl|eglMakeCurrent|EGL )");
-    /** Delay before asking for USB permission: Android may show its own "open with" prompt first. */
+    /** 请求 USB 权限前的延迟：Android 可能会先弹出自带的“打开方式”提示。 */
     private static final long PERMISSION_DELAY_MS = 2000;
     private static final int LOG_MAX = 3000;
     private static final String ACTION_USB_PERMISSION = "app.dfumac.USB_PERMISSION";
     private static final String[] STEP_LABELS = {
-            "Detecting", "Preparing", "Sending filesystem", "Verifying filesystem",
-            "Updating firmware", "Updating baseband", "Updating component firmware",
-            "Sending images",
+            "正在检测", "正在准备", "正在发送文件系统", "正在校验文件系统",
+            "正在更新固件", "正在更新基带", "正在更新组件固件",
+            "正在发送镜像",
     };
 
     private static Core instance;
@@ -63,14 +63,14 @@ final class Core implements Engine.Listener {
     private final File ipswDir, cacheDir;
     private final PowerManager.WakeLock wakeLock;
 
-    // Shared state (guarded by "this")
+    // 共享状态（由 "this" 守护）
     private JSONObject device;
     private JSONObject download;
     private JSONObject restore = idleRestore();
     private final ArrayDeque<String> log = new ArrayDeque<>();
     private long logSeq;
-    private final Map<String, Boolean> usbDevices = new HashMap<>();   // device name -> has permission
-    private final Set<String> attached = new HashSet<>();              // already reported to libusb
+    private final Map<String, Boolean> usbDevices = new HashMap<>();   // 设备名 -> 是否已授权
+    private final Set<String> attached = new HashSet<>();              // 已上报给 libusb 的设备
     private final Set<String> permissionAsked = new HashSet<>();
     private final Map<String, Long> firstSeen = new HashMap<>();
     private volatile boolean cancelDownload;
@@ -100,7 +100,7 @@ final class Core implements Engine.Listener {
                 || downloadActive();
     }
 
-    /** Download or import in progress (they share the same progress bar). */
+    /** 下载或导入进行中（二者共用同一条进度条）。 */
     private synchronized boolean downloadActive() {
         if (download == null) return false;
         String st = download.optString("status");
@@ -109,7 +109,7 @@ final class Core implements Engine.Listener {
 
     // ------------------------------------------------------------------ USB
 
-    /** Android doesn't notify libusb, so we diff the USB device list every 400 ms. */
+    /** Android 不会通知 libusb，因此每 400 毫秒对比一次 USB 设备列表。 */
     private void usbMonitorLoop() {
         while (true) {
             Map<String, UsbDevice> now = new HashMap<>();
@@ -124,7 +124,7 @@ final class Core implements Engine.Listener {
                 if (perm && !attached.contains(name)) {
                     int[] ba = busAddr(name);
                     if (ba != null) {
-                        addLog(String.format("[USB] Connected %s (PID 0x%04x)", name, d.getProductId()));
+                        addLog(String.format("[USB] 已连接 %s（PID 0x%04x）", name, d.getProductId()));
                         Engine.nativeDeviceAttached(ba[0], ba[1]);
                         attached.add(name);
                     }
@@ -143,7 +143,7 @@ final class Core implements Engine.Listener {
                     int[] ba = busAddr(name);
                     if (ba != null) Engine.nativeDeviceDetached(ba[0], ba[1]);
                     attached.remove(name);
-                    addLog("[USB] Disconnected " + name);
+                    addLog("[USB] 已断开 " + name);
                 }
             }
             permissionAsked.retainAll(now.keySet());
@@ -162,7 +162,7 @@ final class Core implements Engine.Listener {
             restoring = "running".equals(restore.optString("status"));
         }
         if (restoring) {
-            addLog("[USB] Android is asking for permission to use the Mac: accept the prompt");
+            addLog("[USB] Android 正在请求使用 Mac 的权限：请同意该请求");
             android.os.Vibrator v = ctx.getSystemService(android.os.Vibrator.class);
             if (v != null) v.vibrate(android.os.VibrationEffect.createWaveform(new long[]{0, 400, 200, 400}, -1));
         }
@@ -208,7 +208,7 @@ final class Core implements Engine.Listener {
         }
     }
 
-    // ------------------------------------------------------------------ Log and progress
+    // ------------------------------------------------------------------ 日志与进度
 
     private synchronized void addLog(String line) {
         log.addLast(line);
@@ -221,7 +221,7 @@ final class Core implements Engine.Listener {
         if (NOISE_LOG.matcher(line).find()) return;
         addLog(line);
         synchronized (this) {
-            // While restoring, idevicerestore's output lines are the current "step"
+            // 恢复进行时，idevicerestore 的输出行就是当前“步骤”
             if ("running".equals(restore.optString("status")) && !line.startsWith("[")
                     && !line.startsWith("DEBUG")) {
                 put(restore, "step", line);
@@ -236,7 +236,7 @@ final class Core implements Engine.Listener {
         if (step >= 0 && step < STEP_LABELS.length) put(restore, "step", STEP_LABELS[step]);
     }
 
-    // ------------------------------------------------------------------ API used by the web UI
+    // ------------------------------------------------------------------ 供 Web UI 使用的 API
 
     String handle(String method, String path, String body) {
         try {
@@ -260,7 +260,7 @@ final class Core implements Engine.Listener {
                     startRestore(b.getString("file"), b.optBoolean("erase"), b.optBoolean("dry_run"));
                     break;
                 case "POST /api/ipsws/delete":
-                    if (!safeIpsw(b.getString("file")).delete()) throw new IOException("Couldn't delete the file");
+                    if (!safeIpsw(b.getString("file")).delete()) throw new IOException("无法删除该文件");
                     break;
                 case "POST /api/log/clear":
                     synchronized (this) {
@@ -269,11 +269,11 @@ final class Core implements Engine.Listener {
                     break;
                 case "POST /api/usb/request":
                     synchronized (this) {
-                        permissionAsked.clear();  // the monitor will ask again
+                        permissionAsked.clear();  // 监视线程会再次请求权限
                     }
                     break;
                 default:
-                    return error("Not found");
+                    return error("未找到");
             }
             return "{\"ok\":true}";
         } catch (Exception e) {
@@ -310,7 +310,7 @@ final class Core implements Engine.Listener {
     }
 
     private JSONObject firmwares(String id) throws Exception {
-        if (id == null || !IDENTIFIER.matcher(id).matches()) throw new IllegalArgumentException("Invalid identifier");
+        if (id == null || !IDENTIFIER.matcher(id).matches()) throw new IllegalArgumentException("无效的标识符");
         HttpURLConnection c = (HttpURLConnection) new URL(IPSW_API + id + "?type=ipsw").openConnection();
         c.setConnectTimeout(15000);
         c.setReadTimeout(20000);
@@ -349,28 +349,28 @@ final class Core implements Engine.Listener {
 
     private File safeIpsw(String name) throws IOException {
         File f = new File(ipswDir, new File(name).getName());
-        if (!f.getName().endsWith(".ipsw") || !f.isFile()) throw new IOException("File not found");
+        if (!f.getName().endsWith(".ipsw") || !f.isFile()) throw new IOException("文件不存在");
         return f;
     }
 
-    // ------------------------------------------------------------------ Download
+    // ------------------------------------------------------------------ 下载
 
     private void startDownload(String url, String sha1, long size) throws IOException {
         Uri u = Uri.parse(url);
         String host = u.getHost() == null ? "" : u.getHost();
         if (!"https".equals(u.getScheme()) || !(host.endsWith(".apple.com") || host.endsWith(".cdn-apple.com"))) {
-            throw new IOException("Only downloads from Apple servers are allowed");
+            throw new IOException("仅允许从 Apple 服务器下载");
         }
         String name = new File(u.getPath()).getName();
         File part = new File(ipswDir, name + ".part");
         long have = part.exists() ? part.length() : 0;
         long free = new StatFs(ipswDir.getAbsolutePath()).getAvailableBytes();
         if (size > 0 && free < size - have) {
-            throw new IOException("Not enough space: need " + fmt(size - have) + ", " + fmt(free) + " free");
+            throw new IOException("空间不足：需要 " + fmt(size - have) + "，可用 " + fmt(free));
         }
         synchronized (this) {
             if (downloadActive()) {
-                throw new IOException("A download or import is already in progress");
+                throw new IOException("已有下载或导入正在进行");
             }
             download = new JSONObject();
             put(download, "file", name);
@@ -393,7 +393,7 @@ final class Core implements Engine.Listener {
             MessageDigest h = MessageDigest.getInstance("SHA-1");
             long have = part.exists() ? part.length() : 0;
             if (have > 0) {
-                setDl("status", "checking");  // re-hash what we already have so we can resume
+                setDl("status", "checking");  // 重新计算已下载部分的哈希，以便断点续传
                 try (InputStream in = new FileInputStream(part)) {
                     byte[] buf = new byte[4 << 20];
                     int n;
@@ -438,9 +438,9 @@ final class Core implements Engine.Listener {
             }
             if (sha1 != null && !sha1.isEmpty() && !hex(h.digest()).equalsIgnoreCase(sha1)) {
                 part.delete();
-                throw new IOException("SHA1 mismatch: the file is corrupt. Please download it again.");
+                throw new IOException("SHA1 不一致：文件已损坏，请重新下载。");
             }
-            if (!part.renameTo(fin)) throw new IOException("Couldn't rename the file");
+            if (!part.renameTo(fin)) throw new IOException("无法重命名该文件");
             setDl("status", "done");
         } catch (Exception e) {
             synchronized (this) {
@@ -452,11 +452,11 @@ final class Core implements Engine.Listener {
         }
     }
 
-    // ------------------------------------------------------------------ Import an already-downloaded IPSW
+    // ------------------------------------------------------------------ 导入已下载的 IPSW
 
     /**
-     * Copies a user-picked .ipsw (Downloads, USB drive, cloud…) into the app's folder.
-     * It's copied rather than used in place because idevicerestore needs a regular file path.
+     * 把用户选中的 .ipsw（来自“下载”文件夹、U 盘、云端等）复制到应用目录。
+     * 之所以复制而不是原地使用，是因为 idevicerestore 需要一个常规的文件路径。
      */
     void importIpsw(Uri uri) {
         String name = null;
@@ -469,14 +469,14 @@ final class Core implements Engine.Listener {
                 if (!c.isNull(1)) size = c.getLong(1);
             }
         } catch (RuntimeException e) {
-            addLog("Couldn't read the file name: " + e);
+            addLog("无法读取文件名：" + e);
         }
         if (name == null) name = "imported.ipsw";
         name = new File(name).getName();
         String fname = name;
         synchronized (this) {
             if (downloadActive()) {
-                addLog("A download or import is already in progress");
+                addLog("已有下载或导入正在进行");
                 return;
             }
             download = new JSONObject();
@@ -488,13 +488,13 @@ final class Core implements Engine.Listener {
             put(download, "error", JSONObject.NULL);
             if (!fname.toLowerCase(java.util.Locale.ROOT).endsWith(".ipsw")) {
                 put(download, "status", "error");
-                put(download, "error", "“" + fname + "” is not an .ipsw file");
+                put(download, "error", "“" + fname + "” 不是 .ipsw 文件");
                 return;
             }
             long free = new StatFs(ipswDir.getAbsolutePath()).getAvailableBytes();
             if (size > 0 && free < size) {
                 put(download, "status", "error");
-                put(download, "error", "Not enough space: need " + fmt(size) + ", " + fmt(free) + " free");
+                put(download, "error", "空间不足：需要 " + fmt(size) + "，可用 " + fmt(free));
                 return;
             }
         }
@@ -505,7 +505,7 @@ final class Core implements Engine.Listener {
             wakeLock.acquire(2 * 60 * 60 * 1000L);
             try (InputStream in = ctx.getContentResolver().openInputStream(uri);
                  OutputStream out = new FileOutputStream(part)) {
-                if (in == null) throw new IOException("Couldn't open the file");
+                if (in == null) throw new IOException("无法打开该文件");
                 byte[] buf = new byte[4 << 20];
                 long done = 0, t0 = System.nanoTime(), b0 = 0;
                 int n;
@@ -527,10 +527,10 @@ final class Core implements Engine.Listener {
                     setDl("done", done);
                 }
                 out.close();
-                if (!part.renameTo(new File(ipswDir, fname))) throw new IOException("Couldn't rename the file");
+                if (!part.renameTo(new File(ipswDir, fname))) throw new IOException("无法重命名该文件");
                 setDl("total", done);
                 setDl("status", "imported");
-                addLog("Imported " + fname + " (" + fmt(done) + ")");
+                addLog("已导入 " + fname + "（" + fmt(done) + "）");
             } catch (Exception e) {
                 part.delete();
                 synchronized (this) {
@@ -547,7 +547,7 @@ final class Core implements Engine.Listener {
         put(download, k, v);
     }
 
-    // ------------------------------------------------------------------ Restore
+    // ------------------------------------------------------------------ 恢复
 
     private volatile boolean forceForTests;
 
@@ -555,15 +555,15 @@ final class Core implements Engine.Listener {
         File ipsw = safeIpsw(fileName);
         if (!dryRun) checkBattery();
         synchronized (this) {
-            if ("running".equals(restore.optString("status"))) throw new IOException("A restore is already in progress");
-            if (downloadActive()) throw new IOException("Wait for the download or import to finish");
-            // Debug builds only: lets tests drive the engine without a Mac attached
+            if ("running".equals(restore.optString("status"))) throw new IOException("已有恢复正在进行");
+            if (downloadActive()) throw new IOException("请等待下载或导入完成");
+            // 仅调试构建：让测试在没有连接 Mac 的情况下也能驱动引擎
             boolean debugForce = forceForTests
                     && (ctx.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-            if (device == null && !debugForce) throw new IOException("No Mac in DFU mode is connected");
+            if (device == null && !debugForce) throw new IOException("未连接处于 DFU 模式的 Mac");
             restore = idleRestore();
             put(restore, "status", "running");
-            put(restore, "step", dryRun ? "Testing…" : "Starting…");
+            put(restore, "step", dryRun ? "正在测试…" : "正在启动…");
             put(restore, "file", ipsw.getName());
             put(restore, "erase", erase);
             put(restore, "dry_run", dryRun);
@@ -579,29 +579,29 @@ final class Core implements Engine.Listener {
             } finally {
                 wakeLock.release();
             }
-            addLog("[idevicerestore exited with code " + code + "]");
+            addLog("[idevicerestore 已退出，退出码 " + code + "]");
             synchronized (this) {
                 put(restore, "exit_code", code);
                 if (code == 0) {
                     put(restore, "status", "done");
                     put(restore, "progress", 1.0);
                     put(restore, "step", dryRun
-                            ? "Test passed: the Mac, the firmware and Apple's signature are all good."
-                            : "Restore complete!");
+                            ? "测试通过：Mac、固件和 Apple 签名均正常。"
+                            : "恢复完成！");
                 } else {
                     put(restore, "status", "error");
-                    put(restore, "step", (dryRun ? "Test failed" : "Failed") + " (code " + code + "). Check the log.");
+                    put(restore, "step", (dryRun ? "测试失败" : "失败") + "（退出码 " + code + "）。请查看日志。");
                 }
             }
         });
     }
 
-    /** The Mac may draw power from the phone over the cable; don't start on a low battery. */
+    /** Mac 可能通过数据线从手机取电；电量过低时不要开始恢复。 */
     private void checkBattery() throws IOException {
         android.os.BatteryManager bm = (android.os.BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
         int level = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
         if (level > 0 && level < 30 && !bm.isCharging()) {
-            throw new IOException("Battery at " + level + "%. Charge it to at least 30% before starting.");
+            throw new IOException("当前电量 " + level + "%。开始前请先充电到 30% 以上。");
         }
     }
 
@@ -618,7 +618,7 @@ final class Core implements Engine.Listener {
         return r;
     }
 
-    // ------------------------------------------------------------------ Helpers
+    // ------------------------------------------------------------------ 辅助方法
 
     private static void put(JSONObject o, String k, Object v) {
         try {
@@ -680,7 +680,7 @@ final class Core implements Engine.Listener {
             int n;
             while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
         } catch (IOException e) {
-            addLog("Couldn't copy " + asset + ": " + e);
+            addLog("无法复制 " + asset + "：" + e);
         }
     }
 }

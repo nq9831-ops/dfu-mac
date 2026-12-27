@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -68,93 +68,94 @@
     <div class="row">
       <span class="dot" id="devDot"></span>
       <div>
-        <div class="title" id="devTitle">Searching…</div>
+        <div class="title" id="devTitle">正在搜索…</div>
         <div class="muted" id="devSub"></div>
       </div>
     </div>
     <dl class="kv hidden" id="devKv"></dl>
     <div id="usbPerm" class="hidden" style="margin-top:12px">
-      <div class="warn" style="margin:0 0 10px">Android needs your permission to use the Mac over USB. In the prompt, tick <b>“Always open”</b> and tap <b>OK</b>. It may ask again during the restore.</div>
-      <button class="secondary" id="usbPermBtn">Ask for permission again</button>
+      <div class="warn" style="margin:0 0 10px">Android 需要你的授权才能通过 USB 使用这台 Mac。在弹窗中勾选<b>“一律打开”</b>并点按<b>“确定”</b>。恢复过程中可能还会再次询问。</div>
+      <button class="secondary" id="usbPermBtn">再次请求权限</button>
     </div>
     <details id="howto" style="margin-top:14px">
-      <summary>How to put your Mac in DFU mode</summary>
+      <summary>如何让 Mac 进入 DFU 模式</summary>
       <ol class="muted">
-        <li>Connect a USB‑C to USB‑C <b>data</b> cable (not a Thunderbolt cable) from the phone to the Mac's <b>DFU port</b>. On MacBooks it's usually the left USB‑C port closest to the hinge or MagSafe; see <a href="https://support.apple.com/en-us/120694">Apple's DFU port list</a>.</li>
+        <li>用一根 USB‑C 转 USB‑C 的<b>数据线</b>（不能用雷雳线）把手机连接到 Mac 的 <b>DFU 端口</b>。MacBook 上通常是左侧最靠近转轴或 MagSafe 的那个 USB‑C 端口；参见 <a href="https://support.apple.com/en-us/120694">Apple 官方 DFU 端口列表</a>。</li>
       </ol>
       <h3>MacBook Air / MacBook Pro</h3>
       <ol class="muted">
-        <li>With the Mac <b>shut down</b>, press and hold <b>power</b> + <b>left Control</b> + <b>left Option</b> + <b>right Shift</b> for about 10 seconds.</li>
-        <li>Release the three keys but <b>keep holding power</b> until “DFU” appears here.</li>
+        <li>在 Mac <b>关机</b>状态下，按住<b>电源键</b> + <b>左 Control</b> + <b>左 Option</b> + <b>右 Shift</b> 约 10 秒。</li>
+        <li>松开这三个按键，但<b>继续按住电源键</b>，直到这里显示“DFU”。</li>
       </ol>
       <h3>Mac mini / iMac / Mac Studio / Mac Pro</h3>
       <ol class="muted">
-        <li>Unplug the Mac's power cable for 10 seconds.</li>
-        <li>Press and hold the <b>power button</b>, plug the power back in, and keep holding until “DFU” appears here.</li>
+        <li>拔下 Mac 的电源线并等待 10 秒。</li>
+        <li>按住<b>电源键</b>，重新接上电源并继续按住，直到这里显示“DFU”。</li>
       </ol>
-      <p class="muted">The Mac's screen stays <b>black</b> in DFU mode. That's expected.</p>
+      <p class="muted">DFU 模式下 Mac 的屏幕会一直保持<b>黑屏</b>，这是正常现象。</p>
     </details>
   </section>
 
-  <h2>Firmware</h2>
+  <h2>固件</h2>
   <section class="card">
-    <div id="fwStatus" class="muted">Connect a Mac in DFU mode to see the firmware versions Apple is signing.</div>
+    <div id="fwStatus" class="muted">连接一台处于 DFU 模式的 Mac，即可查看 Apple 当前仍在签名的固件版本。</div>
     <div id="fwList" class="list"></div>
     <div id="dlBox" class="hidden" style="margin-top:12px">
       <div class="title" id="dlName"></div>
       <div class="bar"><div id="dlBar"></div></div>
       <div class="row" style="justify-content:space-between">
         <span class="muted" id="dlText"></span>
-        <button class="small secondary" id="dlCancel">Cancel</button>
+        <button class="small secondary" id="dlCancel">取消</button>
       </div>
       <div class="err" id="dlErr"></div>
     </div>
   </section>
 
-  <h2>On this phone</h2>
+  <h2>本机</h2>
   <section class="card">
     <div id="localList" class="list"></div>
     <div class="muted" id="diskFree" style="margin-top:8px"></div>
     <div style="margin-top:12px">
-      <button class="secondary" id="importBtn">Import an IPSW you already downloaded</button>
-      <div class="muted" style="margin-top:6px">For example from your Downloads folder. It gets copied into the app.</div>
+      <button class="secondary" id="importBtn">导入已下载的 IPSW</button>
+      <div class="muted" style="margin-top:6px">例如“下载”文件夹里的文件。文件会被复制到应用中。</div>
     </div>
   </section>
 
-  <h2>Restore</h2>
+  <h2>恢复</h2>
   <section class="card">
     <select id="ipswSel"></select>
     <label class="choice">
       <input type="radio" name="mode" value="revive" checked>
-      <div><div class="title">Revive</div>
-        <div class="muted">Reinstalls the firmware and macOS <b>keeping your data</b>. Try this first.</div></div>
+      <div><div class="title">恢复（保留数据）</div>
+        <div class="muted">重新安装固件和 macOS，并<b>保留你的数据</b>。请先尝试此方式。</div></div>
     </label>
     <label class="choice">
       <input type="radio" name="mode" value="erase">
-      <div><div class="title">Restore (erase everything)</div>
-        <div class="muted">Erases the disk and leaves the Mac like new. Use it if Revive fails.</div></div>
+      <div><div class="title">抹掉并恢复</div>
+        <div class="muted">抹掉磁盘，让 Mac 恢复到全新状态。若“恢复（保留数据）”失败，再改用此方式。</div></div>
     </label>
-    <button class="secondary" id="testBtn" disabled style="margin-bottom:10px">Test without changing anything</button>
-    <div class="muted" style="margin:-4px 0 12px">Reads the Mac over USB, checks the firmware and asks Apple to sign it, without sending anything to the Mac. Do this first.</div>
-    <button id="restoreBtn" disabled>Start</button>
+    <button class="secondary" id="testBtn" disabled style="margin-bottom:10px">仅测试（不做任何更改）</button>
+    <div class="muted" style="margin:-4px 0 12px">通过 USB 读取 Mac、检查固件并请求 Apple 签名，但不会向 Mac 发送任何内容。请先进行测试。</div>
+    <button id="restoreBtn" disabled>开始</button>
     <div class="err" id="restoreErr"></div>
 
     <div id="progBox" class="hidden" style="margin-top:16px">
       <div class="title" id="progStep"></div>
       <div class="bar" id="progBarWrap"><div id="progBar"></div></div>
       <div class="muted" id="progText"></div>
-      <div class="warn" id="warnText">Don't unplug the cable or close the app. The Mac reconnects several times: <b>if Android asks for USB permission, tick “Always open” and tap OK</b>.</div>
+      <div class="warn" id="warnText">请勿拔掉数据线或关闭应用。过程中 Mac 会多次重新连接：<b>如果 Android 请求 USB 权限，请勾选“一律打开”并点按“确定”</b>。</div>
     </div>
   </section>
 
-  <h2>Log</h2>
+  <h2>日志</h2>
   <section class="card">
-    <pre id="log">(empty)</pre>
+    <pre id="log">（空）</pre>
     <div class="row" style="margin-top:10px; justify-content:flex-end">
-      <button class="small secondary" id="logShare">Copy</button>
-      <button class="small secondary" id="logClear">Clear</button>
+      <button class="small secondary" id="logShare">复制</button>
+      <button class="small secondary" id="logClear">清空</button>
     </div>
   </section>
+  <p class="muted" style="text-align:center; font-size:12px; margin:16px 0 0"><a href="https://github.com/nq9831-ops/dfu-mac" target="_blank">仓库地址</a></p>
 </main>
 
 <script>
@@ -163,7 +164,7 @@ const fmt = n => { if (n == null) return "?"; const u = ["B","KB","MB","GB","TB"
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return n.toFixed(i > 2 ? 2 : 0) + " " + u[i]; };
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
-// window.DFU is the Java bridge (MainActivity.Bridge)
+// window.DFU 是 Java 桥接（MainActivity.Bridge）
 async function api(path, body) {
   const j = JSON.parse(DFU.call(body ? "POST" : "GET", path, body ? JSON.stringify(body) : ""));
   if (j.error) throw new Error(j.error);
@@ -177,19 +178,19 @@ function renderDevice(s) {
   $("usbPerm").classList.toggle("hidden", !usb.some(u => !u.permission));
   $("devDot").className = "dot" + (d ? " ok" : "");
   if (d) {
-    $("devTitle").textContent = d.NAME || d.PRODUCT || "Apple device";
-    $("devSub").textContent = "Mode: " + (d.MODE || "?");
+    $("devTitle").textContent = d.NAME || d.PRODUCT || "Apple 设备";
+    $("devSub").textContent = "模式：" + (d.MODE || "?");
     $("devKv").innerHTML = ["PRODUCT","MODEL","CPID","ECID","MODE"].filter(k => d[k])
       .map(k => `<dt>${k}</dt><dd>${esc(d[k])}</dd>`).join("");
     $("devKv").classList.remove("hidden");
     $("howto").open = false;
   } else if (s.restore.status === "running") {
-    $("devTitle").textContent = "Restoring…";
-    $("devSub").textContent = "The Mac switches modes several times during the process.";
+    $("devTitle").textContent = "正在恢复…";
+    $("devSub").textContent = "过程中 Mac 会多次切换模式。";
   } else {
-    $("devTitle").textContent = "No Mac in DFU mode";
-    $("devSub").textContent = usb.some(u => !u.permission) ? "An Apple device is connected; permission needed."
-      : usb.length ? "An Apple device is connected, but not in DFU mode." : "Follow the steps below.";
+    $("devTitle").textContent = "没有处于 DFU 模式的 Mac";
+    $("devSub").textContent = usb.some(u => !u.permission) ? "已连接 Apple 设备，需要授权。"
+      : usb.length ? "已连接 Apple 设备，但未处于 DFU 模式。" : "请按照下方步骤操作。";
     $("devKv").classList.add("hidden");
   }
   const id = d && d.PRODUCT;
@@ -197,21 +198,21 @@ function renderDevice(s) {
 }
 
 async function loadFirmwares(id) {
-  $("fwStatus").textContent = "Looking up firmware for " + id + "…";
+  $("fwStatus").textContent = "正在查找适用于 " + id + " 的固件…";
   $("fwList").innerHTML = "";
   try {
     const j = await api("/api/firmwares?id=" + encodeURIComponent(id));
     const signed = j.firmwares.filter(f => f.signed);
     $("fwStatus").textContent = signed.length
-      ? `${j.name || id}. Recommended: the latest version.`
-      : "Apple isn't signing any version for this model right now.";
+      ? `${j.name || id}。推荐使用最新版本。`
+      : "Apple 目前没有为此机型签名任何版本。";
     $("fwList").innerHTML = signed.map((f, i) => `
       <div class="item${i >= 3 ? " more hidden" : ""}">
-        <div class="grow"><div class="title">macOS ${esc(f.version)} ${i === 0 ? '<span class="badge">recommended</span>' : ""}</div>
+        <div class="grow"><div class="title">macOS ${esc(f.version)} ${i === 0 ? '<span class="badge">推荐</span>' : ""}</div>
           <div class="muted">${esc(f.buildid)} · ${fmt(f.filesize)}</div></div>
-        <button class="small" data-i="${i}">Download</button>
+        <button class="small" data-i="${i}">下载</button>
       </div>`).join("") + (signed.length > 3
-      ? `<div class="item"><button class="small secondary" id="fwMore">Show ${signed.length - 3} older versions</button></div>` : "");
+      ? `<div class="item"><button class="small secondary" id="fwMore">显示其余 ${signed.length - 3} 个旧版本</button></div>` : "");
     if ($("fwMore")) $("fwMore").onclick = e => {
       $("fwList").querySelectorAll(".more").forEach(el => el.classList.remove("hidden"));
       e.target.parentElement.remove();
@@ -224,7 +225,7 @@ async function loadFirmwares(id) {
       b.disabled = false;
     });
   } catch (e) {
-    $("fwStatus").textContent = "Couldn't reach ipsw.me: " + e.message + ". Are you online?";
+    $("fwStatus").textContent = "无法访问 ipsw.me：" + e.message + "。请检查网络连接。";
     loadedFwFor = null;
   }
 }
@@ -236,12 +237,12 @@ function renderDownload(dl) {
   $("dlName").textContent = dl.file;
   $("dlBar").style.width = (pct * 100).toFixed(1) + "%";
   const labels = {
-    running: `${fmt(dl.done)} of ${fmt(dl.total)} · ${fmt(dl.speed)}/s`,
-    checking: "Checking what was already downloaded so it can resume…",
-    done: "Download complete and verified ✓",
-    copying: `Importing: ${fmt(dl.done)}${dl.total ? " of " + fmt(dl.total) : ""} · ${fmt(dl.speed)}/s`,
-    imported: "Imported ✓ You can now pick it under Restore.",
-    cancelled: "Cancelled (you can resume it)", error: "Error" };
+    running: `${fmt(dl.done)} / ${fmt(dl.total)} · ${fmt(dl.speed)}/s`,
+    checking: "正在核对已下载部分，以便断点续传…",
+    done: "下载完成并已校验 ✓",
+    copying: `正在导入：${fmt(dl.done)}${dl.total ? " / " + fmt(dl.total) : ""} · ${fmt(dl.speed)}/s`,
+    imported: "导入完成 ✓ 现在可以在“恢复”中选用它。",
+    cancelled: "已取消（之后可以继续）", error: "错误" };
   $("dlText").textContent = labels[dl.status] || dl.status;
   $("dlCancel").classList.toggle("hidden", !["running","checking","copying"].includes(dl.status));
   $("dlErr").textContent = dl.error || "";
@@ -253,17 +254,17 @@ async function loadLocal() {
     $("localList").innerHTML = j.files.length ? j.files.map(f => `
       <div class="item"><div class="grow"><div class="title" style="word-break:break-all">${esc(f.file)}</div>
         <div class="muted">${fmt(f.size)}</div></div>
-        <button class="small secondary" data-f="${esc(f.file)}">Delete</button></div>`).join("")
-      : `<div class="muted">No firmware downloaded yet.</div>`;
+        <button class="small secondary" data-f="${esc(f.file)}">删除</button></div>`).join("")
+      : `<div class="muted">尚未下载任何固件。</div>`;
     $("localList").querySelectorAll("button").forEach(b => b.onclick = async () => {
-      if (!confirm("Delete " + b.dataset.f + " from this phone?")) return;
+      if (!confirm("从本机删除 " + b.dataset.f + "？")) return;
       try { await api("/api/ipsws/delete", { file: b.dataset.f }); loadLocal(); } catch (e) { alert(e.message); }
     });
-    $("diskFree").textContent = `Free space on this phone: ${fmt(j.free)}`;
+    $("diskFree").textContent = `本机可用空间：${fmt(j.free)}`;
     const cur = $("ipswSel").value;
     $("ipswSel").innerHTML = j.files.length
       ? j.files.map(f => `<option${f.file === cur ? " selected" : ""}>${esc(f.file)}</option>`).join("")
-      : `<option value="">Download a firmware first</option>`;
+      : `<option value="">请先下载固件</option>`;
   } catch (e) { $("localList").textContent = e.message; }
 }
 
@@ -271,8 +272,8 @@ function renderRestore(s) {
   const r = s.restore, running = r.status === "running";
   $("restoreBtn").disabled = running || !s.device || !$("ipswSel").value;
   $("testBtn").disabled = $("restoreBtn").disabled;
-  $("restoreBtn").textContent = running && !r.dry_run ? "Restoring…" : "Start";
-  $("testBtn").textContent = running && r.dry_run ? "Testing…" : "Test without changing anything";
+  $("restoreBtn").textContent = running && !r.dry_run ? "正在恢复…" : "开始";
+  $("testBtn").textContent = running && r.dry_run ? "正在测试…" : "仅测试（不做任何更改）";
   $("progBox").classList.toggle("hidden", r.status === "idle");
   $("progStep").textContent = r.step || "";
   $("progStep").style.color = r.status === "error" ? "var(--bad)" : r.status === "done" ? "var(--ok)" : "";
@@ -281,19 +282,19 @@ function renderRestore(s) {
   $("progBar").style.width = indet ? "" : ((r.progress ?? (r.status === "done" ? 1 : 0)) * 100).toFixed(1) + "%";
   const mins = r.started ? Math.floor((Date.now() / 1000 - r.started) / 60) : 0;
   $("progText").textContent = r.dry_run
-    ? (running ? `Testing · ${mins} min · usually takes 1–3 min`
-       : r.status === "done" ? "Nothing was sent to the Mac. You can tap Start now."
-       : r.status === "error" ? "Nothing was sent to the Mac. Check the log before restoring." : "")
-    : running ? `${r.erase ? "Restoring (erasing)" : "Reviving"} · ${mins} min · usually takes 15–40 min`
-    : r.status === "done" ? "The Mac should restart by itself. Unplug the cable once you see the Apple logo."
-    : r.status === "error" ? "Try again; if Revive failed, try Restore." : "";
+    ? (running ? `测试中 · ${mins} 分钟 · 通常需要 1–3 分钟`
+       : r.status === "done" ? "未向 Mac 发送任何内容。现在可以点按“开始”。"
+       : r.status === "error" ? "未向 Mac 发送任何内容。恢复前请先查看日志。" : "")
+    : running ? `${r.erase ? "正在抹掉并恢复" : "正在恢复（保留数据）"} · ${mins} 分钟 · 通常需要 15–40 分钟`
+    : r.status === "done" ? "Mac 会自动重启。看到 Apple 标志后即可拔掉数据线。"
+    : r.status === "error" ? "请重试；若“恢复（保留数据）”失败，请改用“抹掉并恢复”。" : "";
   $("warnText").classList.toggle("hidden", !running || r.dry_run);
 }
 
 async function poll() {
   try {
     const s = await api("/api/state?since=" + logNext);
-    if (s.log_next < logNext) logText = "";  // log was cleared
+    if (s.log_next < logNext) logText = "";  // 日志已被清空
     if (s.log.length) {
       logText = (logText + s.log.join("\n") + "\n").slice(-60000);
       const pre = $("log"), atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
@@ -306,7 +307,7 @@ async function poll() {
     if (s.download && s.download.status !== prevDl) loadLocal();
     lastState = s;
   } catch (e) {
-    $("devTitle").textContent = "Internal error";
+    $("devTitle").textContent = "内部错误";
     $("devSub").textContent = e.message;
     $("devDot").className = "dot";
   }
@@ -317,8 +318,8 @@ $("restoreBtn").onclick = async () => {
   const erase = document.querySelector("input[name=mode]:checked").value === "erase";
   const file = $("ipswSel").value;
   const msg = erase
-    ? "This will ERASE the Mac's entire disk.\n\nRestore with " + file + "?"
-    : "Revive the Mac with " + file + "? Your data is kept.";
+    ? "这将抹掉 Mac 的整个磁盘。\n\n使用 " + file + " 抹掉并恢复？"
+    : "使用 " + file + " 恢复（保留数据）？你的数据会保留。";
   if (!confirm(msg)) return;
   $("restoreErr").textContent = "";
   try { await api("/api/restore", { file, erase }); } catch (e) { $("restoreErr").textContent = e.message; }
@@ -332,8 +333,8 @@ $("testBtn").onclick = async () => {
 $("importBtn").onclick = () => DFU.pickIpsw();
 $("usbPermBtn").onclick = () => api("/api/usb/request", {}).catch(e => alert(e.message));
 $("dlCancel").onclick = () => api("/api/download/cancel", {}).catch(e => alert(e.message));
-$("logShare").onclick = () => DFU.shareText(logText || "(empty)");
-$("logClear").onclick = () => api("/api/log/clear", {}).then(() => { logText = ""; $("log").textContent = "(empty)"; });
+$("logShare").onclick = () => DFU.shareText(logText || "（空）");
+$("logClear").onclick = () => api("/api/log/clear", {}).then(() => { logText = ""; $("log").textContent = "（空）"; });
 $("ipswSel").onchange = () => lastState && renderRestore(lastState);
 
 loadLocal();

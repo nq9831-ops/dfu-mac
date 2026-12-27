@@ -14,6 +14,10 @@ keystore.properties
 *.jks
 *.keystore
 
+# CI 稳定签名：密钥库随仓库分发（私有仓库），让每次构建的 APK 可互相覆盖安装。
+# 仓库转公开或密钥泄露时请更换（重新生成 keystore + keystore.properties，使用者需卸载重装一次）。
+!keystore.properties
+
 # IDE / OS
 .idea/
 *.iml

@@ -1,98 +1,132 @@
 # DFU Mac
 
-**Revive or restore an Apple silicon Mac in DFU mode from an Android phone.**
-No second Mac, no PC, no Apple Configurator: just your phone and a USB‑C cable.
+**用一部 Android 手机，让处于 DFU 模式的 Apple silicon Mac 复活或重装系统。**
+不需要第二台 Mac，不需要 PC，不需要 Apple Configurator：只要一部手机和一根 USB‑C 数据线。
 
-<p align="center"><img src="docs/screenshot.png" alt="DFU Mac screenshot" width="320"></p>
+<p align="center"><img src="docs/screenshot.png" alt="DFU Mac 截图" width="320"></p>
 
 ```
-Android phone ──USB‑C to USB‑C cable──▶ Mac (DFU port)
+Android 手机 ──USB‑C 转 USB‑C 数据线──▶ Mac（DFU 口）
       │
-      └─ internet: downloads the macOS IPSW and requests Apple's signature
+      └─ 联网：下载 macOS IPSW 固件，并向 Apple 申请签名
 ```
 
 > [!WARNING]
-> Restoring firmware is inherently risky. **Restore** erases the Mac's disk, and **Revive**
-> keeps data but isn't guaranteed to. Back up what you can first. This project is provided
-> as is, without warranty (see [LICENSE](LICENSE)). It is not affiliated with or endorsed by Apple.
+> 刷机固件本质上存在风险。**抹掉并恢复**会清空 Mac 磁盘；**恢复（保留数据）**虽然保留数据但无法保证。
+> 请提前尽量备份。本项目按"现状"提供，不作任何担保（见 [LICENSE](LICENSE)）。本项目与 Apple 公司无关联，也未获其认可。
 
-## Requirements
+## 硬件要求
 
-- Android 11 or newer, 64‑bit ARM (practically every phone from the last several years)
-  with a USB‑C port that supports USB host mode (OTG).
-- About **60 GB free** on the phone: a macOS IPSW is ~20–25 GB.
-- A USB‑C to USB‑C **data** cable. Charge‑only cables won't work; avoid Thunderbolt cables.
-- A Mac with Apple silicon (M1 or later).
-- Internet access on the phone, ideally Wi‑Fi.
+- Android 11 及以上、64 位 ARM（近几年绝大多数手机），带支持主机模式（OTG）的 USB‑C 口。
+- 手机上约 **60 GB 可用空间**：macOS IPSW 约 20–25 GB。
+- 一根 USB‑C 转 USB‑C **数据线**。仅充电的线不行；不要用雷雳线。
+- 一台 Apple silicon（M1 及以后）的 Mac。
+- 手机能上网，最好走 Wi‑Fi。
 
-## Install
+## 安装
 
-1. Download **`DFU-Mac.apk`** from the [latest release](../../releases/latest) on your phone.
-2. Open it and allow **Install unknown apps** for your browser or file manager when asked.
-3. If Play Protect warns you, choose **Install anyway**. The app isn't on the Play Store.
+1. 打开仓库的 **Actions** 页面（[最新一次 Android APK 构建](../../actions/workflows/android.yml)），进入最近一次成功的运行，在页面底部 **Artifacts** 区域下载 **DFU-Mac-apk**，解压得到 `DFU-Mac.apk`。
+2. 在手机上打开它，按提示允许浏览器或文件管理器"安装未知应用"。
+3. 如弹出 Play Protect 警告，选择"仍要安装"。本应用不在 Play 商店上架。
 
-Or with USB debugging:
+也可用 USB 调试安装：
 
 ```bash
 adb install DFU-Mac.apk
 ```
 
-## Usage
+> [!NOTE]
+> **覆盖安装**：自 **1.0.1** 起，所有构建（含 CI）使用同一签名密钥，可以直接在旧版本上覆盖升级。
+> 1.0.0 及更早版本签名不同，覆盖升级前需要先卸载旧版本。
 
-1. Open **DFU Mac** and download the recommended firmware. You can do this before connecting the Mac.
-   If you already have an `.ipsw` file, tap **Import an IPSW you already downloaded**.
-2. Connect the cable to the Mac's **DFU port**. See Apple's
-   [list of DFU ports](https://support.apple.com/en-us/120694); on MacBooks it's usually the
-   left USB‑C port nearest the hinge or MagSafe.
-3. Put the Mac in DFU mode:
-   - **MacBook Air / Pro:** shut it down, then hold **power + left Control + left Option + right Shift**
-     for ~10 seconds. Release the three keys but keep holding **power** until the app shows "DFU".
-   - **Mac mini / iMac / Mac Studio / Mac Pro:** unplug power for 10 seconds, then hold the
-     **power button** while plugging it back in, and keep holding until the app shows "DFU".
+## 使用
 
-   The Mac's screen stays black in DFU mode.
-4. When Android asks whether to open **DFU Mac** or allow USB access, tick **Always open** and tap **OK**.
-5. Tap **Test without changing anything**. It reads the Mac over USB, checks the firmware and
-   requests Apple's signature, without sending anything to the Mac.
-6. Pick **Revive** (keeps data) and tap **Start**. If Revive fails, use **Restore (erase everything)**.
-7. **Watch the phone for the first few minutes.** The Mac reconnects 2–3 times, and Android may ask
-   for USB permission again each time; the phone vibrates when it does. You have 3 minutes to accept.
+1. 打开 **DFU Mac**，下载推荐固件（可先下载，再连接 Mac）。如果已有 `.ipsw` 文件，点"导入已下载的 IPSW"。
+2. 把数据线接到 Mac 的 **DFU 口**。DFU 口的位置见 Apple 官方
+   [DFU 端口列表](https://support.apple.com/zh-cn/120694)；MacBook 上通常是离转轴/MagSafe 最近的那个左侧 USB‑C 口。
+3. 让 Mac 进入 DFU 模式：
+   - **MacBook Air / Pro**：关机后按住 **电源 + 左 Control + 左 Option + 右 Shift** 约 10 秒；松开三颗键、继续按住电源，直到应用显示"DFU"。
+   - **Mac mini / iMac / Mac Studio / Mac Pro**：拔掉电源 10 秒，按住 **电源键**的同时插回电源并保持按住，直到应用显示"DFU"。
 
-A restore usually takes 15–40 minutes. Keep the app open and the cable connected.
+   进入 DFU 后 Mac 屏幕保持黑屏。
+4. 当 Android 询问是否打开 **DFU Mac** 或授予 USB 权限时，勾选"一律允许"并点"确定"。
+5. 先点**"测试（不改动任何东西）"**：它只通过 USB 读取 Mac 信息、校验固件并向 Apple 申请签名，不会向 Mac 写入任何内容。
+6. 选择**「恢复（保留数据）」**并点**开始**。若恢复失败，再改用**「抹掉并恢复」**。
+7. **头几分钟请盯着手机。** Mac 会重连 2–3 次，Android 每次都可能再弹一次 USB 权限请求，手机会震动提醒，需在 3 分钟内点允许。
 
-## Troubleshooting
+一次完整恢复通常需要 15–40 分钟。期间保持应用打开、线缆连接。
 
-| Problem | What to try |
+## 故障排除
+
+| 问题 | 处理建议 |
 |---|---|
-| "An Apple device is connected, but not in DFU mode" | Repeat the key combination. The Mac's screen must stay black. |
-| Nothing is detected | Use a different (data) cable and check that it's the DFU port. On Samsung phones, turn off **Auto Blocker** (Settings → Security and privacy). If a "USB settings" notification appears, set **USB controlled by** to **This phone**. |
-| The restore fails after "Waiting for device…" | Usually a USB permission prompt that wasn't accepted. Try again and accept every prompt. |
-| Anything else | Tap **Copy** under the log and [open an issue](../../issues) with it. |
+| "已连接 Apple 设备，但未处于 DFU 模式" | 重试按键组合。Mac 屏幕必须全程保持黑屏。 |
+| 完全检测不到设备 | 换一根（数据）线并确认插的是 DFU 口。三星手机请关闭"自动拦截器"（设置 → 安全与隐私）。若出现"USB 用途"通知，把"USB 由谁控制"设为"此手机"。 |
+| "等待设备…"之后恢复失败 | 多数是没及时同意 USB 权限弹窗。重试并每次都点允许。 |
+| 其他问题 | 点日志区的"复制"，然后[提交 issue](../../issues) 并附上日志。 |
 
-If a restore fails midway, the Mac normally goes back to DFU or recovery mode and you can simply try again.
+恢复中途失败时，Mac 通常会自己回到 DFU 或恢复模式，直接重试即可。
 
-## How it works
+## 工作原理
 
-Unlike iOS, Android lets apps talk to arbitrary USB devices through the
-[USB Host API](https://developer.android.com/develop/connectivity/usb/host). DFU Mac bundles
-[idevicerestore](https://github.com/libimobiledevice/idevicerestore) and the
-libimobiledevice stack, cross‑compiled for Android, with a few adaptations:
+与 iOS 不同，Android 允许应用通过
+[USB 主机 API](https://developer.android.com/develop/connectivity/usb/host) 直接与任意 USB 设备通信。
+DFU Mac 将 [idevicerestore](https://github.com/libimobiledevice/idevicerestore) 及 libimobiledevice
+整套工具链交叉编译到 Android，并做了如下适配：
 
-- **libusb** ([patch](native/patches/libusb-android-inject.patch)): apps can't open
-  `/dev/bus/usb` or receive udev events. Instead, every device open is delegated to Java
-  (`UsbManager.openDevice`), and attach/detach events are fed in from Java.
-- **usbmuxd** runs as a thread inside the app, on a private UNIX socket.
-- **idevicerestore** ([patch](native/patches/idevicerestore-android-timeouts.patch)): longer
-  reconnect timeouts, so there's time to accept Android's USB permission prompts.
+- **libusb**（[补丁](native/patches/libusb-android-inject.patch)）：应用无法打开
+  `/dev/bus/usb`，也收不到 udev 事件，因此每次设备打开都委托给 Java 层
+  （`UsbManager.openDevice`），插入/拔出事件由 Java 层注入。
+- **usbmuxd**：作为应用内的一个线程运行，监听私有 UNIX socket。
+- **idevicerestore**（[补丁](native/patches/idevicerestore-android-timeouts.patch)）：延长重连
+  超时（10–60 秒 → 3 分钟），给用户留出点允许 USB 权限弹窗的时间。
 
-The UI is a single HTML page ([`app/src/main/assets/index.html`](app/src/main/assets/index.html))
-in a WebView, backed by [`Core.java`](app/src/main/java/app/dfumac/Core.java). The JNI bridge is
-in [`native/engine/dfuengine.c`](native/engine/dfuengine.c).
+UI 是单个 HTML 页面（[`app/src/main/assets/index.html`](app/src/main/assets/index.html)），
+运行在 WebView 中，由 [`Core.java`](app/src/main/java/app/dfumac/Core.java) 提供桥接；
+JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
 
-## Building from source
+**DFU 切 Recovery 不再要求断开 USB**：Apple silicon Mac 的 DFU 经 KIS "Debug USB" 呈现，
+发送 iBSS 后设备可以不重新枚举 USB，直接在同一连接上以恢复模式应答。上游
+`e201b9f "dfu: Don't require a disconnect after iBSS"` 修复了 idevicerestore 死等断开的问题，
+本项目已包含该修复（详见下文修复记录）。
 
-Requirements: JDK 17+, the Android SDK with **NDK r30** and platform 36, plus
-`git autoconf automake libtool pkg-config cmake ninja`. On macOS with Homebrew:
+## 修复记录（本维护版）
+
+本仓库在原 DFU Mac 1.0.0 基础上做了以下修复与改进（1.0.1）：
+
+1. **DFU → Recovery 同连接切换修复**
+   [native/build.sh](native/build.sh) 中 idevicerestore 的固定版本从 `4b3e847` 前移到
+   `ed14f06`，包含：
+   - `e201b9f` "dfu: Don't require a disconnect after iBSS"——DFU 下发送 iBSS 后，设备
+     经由同一 USB 连接直接以恢复模式应答时，旧版会死等一次永远不会发生的 USB 断开并报错
+     "Device did not disconnect" 中止恢复；新版接受这种切换并复用同一连接继续。
+   - `ed14f06` "Re-detect device mode after long-running preparation steps"——解压
+     IPSW（20+ GB）等耗时步骤之后重新探测设备模式（最多等 60 秒），避免设备中途重启后
+     拿着过期模式继续执行而失败。
+   - 另含若干上游崩溃/内存修复（ipsw zip use‑after‑free、进度条初始化竞态等）。
+   配套地，[idevicerestore-android-timeouts.patch](native/patches/idevicerestore-android-timeouts.patch)
+   在新版本上重新生成（与上游修复改动相邻行），Android 的重连超时语义不变（重连 3 分钟、
+   进入恢复模式 8 分钟）。
+2. **Android CI 流水线**
+   新增 [.github/workflows/android.yml](.github/workflows/android.yml)：ubuntu‑latest 上安装
+   JDK 17 与 NDK r30（30.0.16248370）/platform 36/build‑tools 36，运行 `native/build.sh`
+   交叉编译 arm64‑v8a 原生库，再 `./gradlew assembleRelease` 打包，并把
+   `DFU-Mac.apk` 作为 Artifact 上传（可用手动 workflow_dispatch 在任意分支触发）。
+3. **稳定签名，支持覆盖安装**
+   新增随仓库分发的发布密钥（`signing/dfumac-release.p12` + `keystore.properties`，PKCS12，
+   别名 `dfumac`），CI 与本地构建共用同一签名，1.0.1 及以后的 APK 可以互相覆盖安装。
+   该密钥仅用于侧载分发；若仓库转公开或密钥泄露请自行更换（更换后使用者需卸载重装一次）。
+4. **全量中文化**
+   应用界面、通知与文档全部翻译为简体中文（「恢复（保留数据）」对应 Revive，
+   「抹掉并恢复」对应 Restore），应用内展示本仓库地址。
+5. **版本**
+   versionName `1.0.1`，versionCode `2`。
+
+## 从源码构建
+
+环境要求：JDK 17+，Android SDK（NDK r30、platform 36），以及
+`git autoconf automake libtool pkg-config cmake ninja perl`。Linux 与 macOS 均可
+（CI 就是 ubuntu-latest，见上面的流水线）。macOS（Homebrew）：
 
 ```bash
 brew install openjdk@21 autoconf automake libtool pkg-config cmake ninja
@@ -100,24 +134,19 @@ brew install --cask android-commandlinetools
 sdkmanager "ndk;30.0.16248370" "platforms;android-36" "build-tools;36.0.0"
 ```
 
-Then:
+然后：
 
 ```bash
 export ANDROID_HOME=/path/to/android/sdk
-./native/build.sh          # OpenSSL, curl, libzip, libusb, libimobiledevice, usbmuxd, idevicerestore (~15 min)
+./native/build.sh          # OpenSSL、curl、libzip、libusb、libimobiledevice、usbmuxd、idevicerestore（约 15 分钟）
 ./gradlew assembleRelease  # → app/build/outputs/apk/release/app-release.apk
 ```
 
-To sign release builds with your own key, create a `keystore.properties` file (it's in `.gitignore`):
+签名信息在 `keystore.properties`（随仓库分发，见修复记录第 3 条）；想换成自己的密钥，
+直接替换该文件与 `signing/` 下的密钥库即可。
 
-```properties
-storeFile=/absolute/path/to/release.jks
-storePassword=…
-keyAlias=…
-keyPassword=…
-```
+## 许可证
 
-## License
-
-[GPL-3.0](LICENSE). Bundled components and their licenses are listed in
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Mac, macOS and Apple silicon are trademarks of Apple Inc.
+[GPL-3.0](LICENSE)。捆绑组件及其许可证见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Mac、macOS 和 Apple silicon 是 Apple Inc. 的商标。本项目为个人维护版本，
+仓库地址：https://github.com/nq9831-ops/dfu-mac

@@ -6,7 +6,7 @@ import android.hardware.usb.UsbManager;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
-/** JNI bindings for libdfuengine.so (idevicerestore + usbmuxd + libirecovery + patched libusb). */
+/** libdfuengine.so（idevicerestore + usbmuxd + libirecovery + 打过补丁的 libusb）的 JNI 绑定。 */
 final class Engine {
     private static final String TAG = "DfuEngine";
 
@@ -25,9 +25,9 @@ final class Engine {
     static native void nativeInit(String filesDir, String cacheDir);
     static native int nativeDeviceAttached(int bus, int addr);
     static native void nativeDeviceDetached(int bus, int addr);
-    /** JSON with the info of the device in DFU/recovery mode, or null. */
+    /** 处于 DFU 或恢复模式（Recovery）的设备信息 JSON，若无则返回 null。 */
     static native String nativeQueryDevice();
-    /** Blocks until done; 0 = success. dryRun: checks everything without sending anything to the Mac. */
+    /** 阻塞直至完成；0 表示成功。dryRun：检查所有环节，但不向 Mac 发送任何内容。 */
     static native int nativeRestore(String ipswPath, String cacheDir, boolean erase, boolean dryRun);
 
     static String deviceName(int bus, int addr) {
@@ -35,9 +35,9 @@ final class Engine {
     }
 
     /**
-     * Called from libusb (native threads) whenever it needs to open the device.
-     * Each call opens a new connection, so every libusb handle gets its own usbfs file.
-     * We return a dup of the fd and close the Java object.
+     * 每当 libusb（native 线程）需要打开设备时由其调用。
+     * 每次调用都会打开一个新连接，因此每个 libusb 句柄都有自己对应的 usbfs 文件。
+     * 我们返回 fd 的副本（dup），并关闭 Java 对象。
      */
     @SuppressWarnings("unused")
     static int openUsbFd(int bus, int addr) {

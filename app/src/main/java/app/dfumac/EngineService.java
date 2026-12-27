@@ -10,7 +10,7 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.IBinder;
 
-/** Foreground service that keeps the process alive (USB, downloads, restore). */
+/** 让进程保持存活的前台服务（USB、下载、恢复）。 */
 public class EngineService extends Service {
     private static final String CHANNEL = "engine";
     private static final int ID = 1;
@@ -37,7 +37,7 @@ public class EngineService extends Service {
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentTitle("DFU Mac")
-                .setContentText("Ready to restore your Mac. Keep the app open during the process.")
+                .setContentText("随时可以开始恢复你的 Mac。过程中请保持应用开启。")
                 .setContentIntent(open)
                 .setOngoing(true)
                 .build();

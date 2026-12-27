@@ -4,8 +4,8 @@ plugins {
     id("com.android.application")
 }
 
-// Release signing: put storeFile/storePassword/keyAlias/keyPassword in keystore.properties
-// (never commit it). Without it, release builds fall back to the debug key.
+// Release signing: keystore.properties + signing/dfumac-release.p12 are committed on purpose,
+// so every build (CI included) signs with the same key and APKs upgrade-install over each other.
 val keystoreProps = Properties().apply {
     val f = rootProject.file("keystore.properties")
     if (f.exists()) f.inputStream().use { load(it) }
@@ -19,8 +19,8 @@ android {
         applicationId = "app.dfumac"
         minSdk = 30
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         ndk {
             abiFilters += "arm64-v8a"
         }

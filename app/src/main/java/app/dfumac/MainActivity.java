@@ -22,7 +22,7 @@ public class MainActivity extends Activity {
     private WebView web;
     private Core core;
 
-    /** Bridge exposed to the web UI as window.DFU. */
+    /** 暴露给 Web UI 的桥接，即 window.DFU。 */
     public static final class Bridge {
         private final MainActivity activity;
 
@@ -35,7 +35,7 @@ public class MainActivity extends Activity {
             return activity.core.handle(method, path, body);
         }
 
-        /** Opens the system file picker to import an .ipsw downloaded outside the app. */
+        /** 打开系统文件选择器，导入在应用之外下载的 .ipsw。 */
         @JavascriptInterface
         public void pickIpsw() {
             activity.runOnUiThread(() -> {
@@ -54,10 +54,10 @@ public class MainActivity extends Activity {
 
     private static final int REQ_PICK_IPSW = 2;
 
-    /** Opens the Android share sheet with the given text (used to share the log). */
+    /** 打开 Android 分享面板并带上给定文本（用于分享日志）。 */
     void shareText(String text) {
         Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-        startActivity(Intent.createChooser(send, "Share log"));
+        startActivity(Intent.createChooser(send, "分享日志"));
     }
 
     @Override
@@ -88,14 +88,14 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         web.setBackgroundColor(getColor(R.color.bg));
         web.addJavascriptInterface(new Bridge(this), "DFU");
-        // Without a WebChromeClient the WebView silently drops alert()/confirm() and
-        // confirm() returns false, which made the Start button do nothing.
+        // 如果没有 WebChromeClient，WebView 会静默丢弃 alert()/confirm()，
+        // confirm() 会返回 false，导致“开始”按钮点了没有反应。
         web.setWebChromeClient(new WebChromeClient() {
             @Override
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
-                        .setPositiveButton("OK", (d, w) -> result.confirm())
+                        .setPositiveButton("确定", (d, w) -> result.confirm())
                         .setOnCancelListener(d -> result.confirm())
                         .show();
                 return true;
@@ -105,14 +105,14 @@ public class MainActivity extends Activity {
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
-                        .setPositiveButton("OK", (d, w) -> result.confirm())
-                        .setNegativeButton("Cancel", (d, w) -> result.cancel())
+                        .setPositiveButton("确定", (d, w) -> result.confirm())
+                        .setNegativeButton("取消", (d, w) -> result.cancel())
                         .setOnCancelListener(d -> result.cancel())
                         .show();
                 return true;
             }
         });
-        // Android 15+ draws edge-to-edge: pad the container so content clears the system bars
+        // Android 15+ 采用边到边（edge-to-edge）绘制：为容器设置内边距，让内容避开系统栏
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(getColor(R.color.bg));
         root.addView(web);
@@ -130,7 +130,7 @@ public class MainActivity extends Activity {
         if (web.canGoBack()) {
             web.goBack();
         } else if (core.isBusy()) {
-            moveTaskToBack(true);  // never close in the middle of a restore
+            moveTaskToBack(true);  // 绝不在恢复进行中关闭应用
         } else {
             super.onBackPressed();
         }
