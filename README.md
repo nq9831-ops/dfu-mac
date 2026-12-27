@@ -88,8 +88,9 @@ JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
 
 **DFU 切 Recovery 不再要求断开 USB**：Apple silicon Mac 的 DFU 经 KIS "Debug USB" 呈现，
 发送 iBSS 后设备可以不重新枚举 USB，直接在同一连接上以恢复模式应答。上游
-`e201b9f "dfu: Don't require a disconnect after iBSS"` 修复了 idevicerestore 死等断开的问题，
-本项目已包含该修复（详见下文修复记录）。
+`e201b9f "dfu: Don't require a disconnect after iBSS"` 处理的是"先收到 USB 事件、再确认恢复
+模式"的情况；对本项目更关键的"完全不重新枚举、没有任何 USB 事件"的路径由下方补丁另行放开
+（详见修复记录 1.0.2）。
 
 ## 项目结构
 
@@ -132,9 +133,10 @@ docs/                          截图
      拿着过期模式继续执行而失败。
    - 另含若干上游崩溃/内存修复（ipsw zip use‑after‑free、进度条初始化竞态等）。
    配套地，[idevicerestore-android-timeouts.patch](native/patches/idevicerestore-android-timeouts.patch)
-   在新版本上重新生成（与上游修复改动相邻行），Android 的重连超时语义不变（重连 3 分钟、
-   进入恢复模式 8 分钟）；并参照 e201b9f 的做法，把同样的放行逻辑扩展到 **iBEC 之后**的
-   等待段（上游目前只修了 iBSS 之后那段）——KIS 设备在任一阶段经同一连接切换模式都能继续。
+   在新版本上重新生成（与上游修复改动相邻行），放宽 Android 上各阶段的重连等待（3 分钟；进入
+   恢复模式 8 分钟），并在 iBSS 之后 3 分钟内没有任何 USB 事件时按"同一连接切换"继续——
+   上游 e201b9f 只覆盖"先收到事件、后确认恢复模式"的路径，真正不重新枚举的 KIS 设备仍会报
+   "Device did not disconnect"（1.0.2 修复，见下）。
 2. **Android CI 流水线**
    新增 [.github/workflows/android.yml](.github/workflows/android.yml)：ubuntu‑latest 上安装
    JDK 17 与 NDK r30（30.0.16248370）/platform 36/build‑tools 36，运行 `native/build.sh`
@@ -156,6 +158,16 @@ docs/                          截图
    直接重试即可，不会重新下载固件。
 6. **版本**
    versionName `1.0.1`，versionCode `2`。
+
+### 1.0.2
+
+- **iBSS 之后不重新枚举的设备不再误报**：部分 Apple silicon Mac（KIS "Debug USB"）在 iBSS
+  上传完成后既不重新枚举、也不产生任何 USB 事件。1.0.1 会在 10 秒后报
+  `Device did not disconnect. Possibly invalid iBSS.` 并中止。现在把该等待放宽到 3 分钟
+  （兼顾 Android 的 USB 权限弹窗）；仍然没有任何事件时按"同一连接切换到恢复模式"继续，
+  并在日志中输出 `Device kept the DFU connection after iBSS, assuming recovery mode.`。
+  同时为 iBSS 之后重开设备补上返回值检查，避免拿空句柄去取 ApNonce。
+- versionName `1.0.2`，versionCode `3`。
 
 ## 从源码构建
 
