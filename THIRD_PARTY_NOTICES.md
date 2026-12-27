@@ -6,7 +6,7 @@ DFU Mac 打包了下列开源组件，它们由 [`native/build.sh`](native/build
 
 | 组件 | 许可证 | 来源 | 是否修改 |
 |---|---|---|---|
-| [idevicerestore](https://github.com/libimobiledevice/idevicerestore) | LGPL-3.0 | `ed14f06` | 是：延长重连超时（[补丁](native/patches/idevicerestore-android-timeouts.patch)） |
+| [idevicerestore](https://github.com/libimobiledevice/idevicerestore) | LGPL-3.0 | `ed14f06` | 是：延长重连超时；iBSS/iBEC 之后接受同连接切换（[补丁](native/patches/idevicerestore-android-timeouts.patch)） |
 | [usbmuxd](https://github.com/libimobiledevice/usbmuxd) | GPL-3.0 | `3ded00c` | 是：以线程方式运行；禁用信号处理（见 `native/build.sh`） |
 | [libusb](https://github.com/libusb/libusb) | LGPL-2.1-or-later | `abba63e` | 是：Android 设备注入（[补丁](native/patches/libusb-android-inject.patch)） |
 | [libirecovery](https://github.com/libimobiledevice/libirecovery) | LGPL-2.1-or-later | `93c117c` | 否 |

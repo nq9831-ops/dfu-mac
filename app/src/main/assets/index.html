@@ -287,7 +287,7 @@ function renderRestore(s) {
        : r.status === "error" ? "未向 Mac 发送任何内容。恢复前请先查看日志。" : "")
     : running ? `${r.erase ? "正在抹掉并恢复" : "正在恢复（保留数据）"} · ${mins} 分钟 · 通常需要 15–40 分钟`
     : r.status === "done" ? "Mac 会自动重启。看到 Apple 标志后即可拔掉数据线。"
-    : r.status === "error" ? "请重试；若“恢复（保留数据）”失败，请改用“抹掉并恢复”。" : "";
+    : r.status === "error" ? "请直接重试（IPSW 已保留，不会重新下载）；若“恢复（保留数据）”反复失败，请改用“抹掉并恢复”。" : "";
   $("warnText").classList.toggle("hidden", !running || r.dry_run);
 }
 

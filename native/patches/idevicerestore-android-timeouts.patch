@@ -1,5 +1,5 @@
 diff --git a/src/dfu.c b/src/dfu.c
-index b7f61e0..ffb5771 100644
+index b7f61e0..d495616 100644
 --- a/src/dfu.c
 +++ b/src/dfu.c
 @@ -484,7 +484,7 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
@@ -11,12 +11,26 @@ index b7f61e0..ffb5771 100644
  		}
  		if ((client->mode != MODE_DFU && client->mode != MODE_RECOVERY) || (client->flags & FLAG_QUIT)) {
  			mutex_unlock(&client->device_event_mutex);
-@@ -656,7 +656,7 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+@@ -648,15 +648,19 @@ int dfu_enter_recovery(struct idevicerestore_client_t* client, plist_t build_ide
+ 
+ 	logger(LL_DEBUG, "Waiting for device to disconnect...\n");
+ 	cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
+-	if (client->mode != MODE_UNKNOWN || (client->flags & FLAG_QUIT)) {
++	/* DFU_ANDROID: 与上游 e201b9f（iBSS 之后的等待）同理：KIS 设备可以不重新枚举
++	 * USB，而是经同一连接直接以恢复模式应答，此处不再强制要求先断开。 */
++	if ((client->mode != MODE_UNKNOWN && client->mode != MODE_RECOVERY) || (client->flags & FLAG_QUIT)) {
+ 		mutex_unlock(&client->device_event_mutex);
+ 		if (!(client->flags & FLAG_QUIT)) {
+ 			logger(LL_ERROR, "Device did not disconnect. Possibly invalid %s. Reset device and try again.\n", (client->build_major > 8) ? "iBEC" : "iBSS");
+ 		}
  		return -1;
  	}
- 	logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
+-	logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
 -	cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 10000);
-+	cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 180000); /* DFU_ANDROID: was 10000 */
++	if (client->mode == MODE_UNKNOWN) {
++		logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
++		cond_wait_timeout(&client->device_event_cond, &client->device_event_mutex, 180000); /* DFU_ANDROID: was 10000 */
++	}
  	if (client->mode != MODE_RECOVERY || (client->flags & FLAG_QUIT)) {
  		mutex_unlock(&client->device_event_mutex);
  		if (!(client->flags & FLAG_QUIT)) {

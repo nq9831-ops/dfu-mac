@@ -106,12 +106,15 @@ JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
    - 另含若干上游崩溃/内存修复（ipsw zip use‑after‑free、进度条初始化竞态等）。
    配套地，[idevicerestore-android-timeouts.patch](native/patches/idevicerestore-android-timeouts.patch)
    在新版本上重新生成（与上游修复改动相邻行），Android 的重连超时语义不变（重连 3 分钟、
-   进入恢复模式 8 分钟）。
+   进入恢复模式 8 分钟）；并参照 e201b9f 的做法，把同样的放行逻辑扩展到 **iBEC 之后**的
+   等待段（上游目前只修了 iBSS 之后那段）——KIS 设备在任一阶段经同一连接切换模式都能继续。
 2. **Android CI 流水线**
    新增 [.github/workflows/android.yml](.github/workflows/android.yml)：ubuntu‑latest 上安装
    JDK 17 与 NDK r30（30.0.16248370）/platform 36/build‑tools 36，运行 `native/build.sh`
    交叉编译 arm64‑v8a 原生库，再 `./gradlew assembleRelease` 打包，并把
-   `DFU-Mac.apk` 作为 Artifact 上传（可用手动 workflow_dispatch 在任意分支触发）。
+   `DFU-Mac.apk` 作为 Artifact 上传（可用手动 workflow_dispatch 在任意分支触发）。本条含一处
+   修复：发布签名密钥的路径需相对仓库根解析（`rootProject.file`），否则 `validateSigningRelease`
+   在 CI 上找不到密钥库而失败。
 3. **稳定签名，支持覆盖安装**
    新增随仓库分发的发布密钥（`signing/dfumac-release.p12` + `keystore.properties`，PKCS12，
    别名 `dfumac`），CI 与本地构建共用同一签名，1.0.1 及以后的 APK 可以互相覆盖安装。
@@ -119,7 +122,12 @@ JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
 4. **全量中文化**
    应用界面、通知与文档全部翻译为简体中文（「恢复（保留数据）」对应 Revive，
    「抹掉并恢复」对应 Restore），应用内展示本仓库地址。
-5. **版本**
+5. **健壮性：固件查询重试与失败重试体验**
+   固件列表查询（ipsw.me）改为 3 次递增退避重试，失败时明确提示检查网络、或改用
+   「导入已下载的 IPSW」；IPSW 下载本身支持断点续传（`.part` + HTTP Range，断网/暂停后
+   重新下载会从断点继续）；恢复失败时提示 Mac 通常已自动回到 DFU/恢复模式、IPSW 已保留，
+   直接重试即可，不会重新下载固件。
+6. **版本**
    versionName `1.0.1`，versionCode `2`。
 
 ## 从源码构建

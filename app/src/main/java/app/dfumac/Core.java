@@ -311,14 +311,28 @@ final class Core implements Engine.Listener {
 
     private JSONObject firmwares(String id) throws Exception {
         if (id == null || !IDENTIFIER.matcher(id).matches()) throw new IllegalArgumentException("无效的标识符");
-        HttpURLConnection c = (HttpURLConnection) new URL(IPSW_API + id + "?type=ipsw").openConnection();
-        c.setConnectTimeout(15000);
-        c.setReadTimeout(20000);
-        c.setRequestProperty("User-Agent", "dfu-mac-android");
-        JSONObject data;
-        try (InputStream in = c.getInputStream()) {
-            data = new JSONObject(new String(readAll(in), "UTF-8"));
+        JSONObject data = null;
+        Exception last = null;
+        for (int attempt = 1; attempt <= 3 && data == null; attempt++) {
+            try {
+                HttpURLConnection c = (HttpURLConnection) new URL(IPSW_API + id + "?type=ipsw").openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(20000);
+                c.setRequestProperty("User-Agent", "dfu-mac-android");
+                try (InputStream in = c.getInputStream()) {
+                    data = new JSONObject(new String(readAll(in), "UTF-8"));
+                }
+            } catch (Exception e) {
+                last = e;
+                if (attempt < 3) {
+                    try { Thread.sleep(1500L * attempt); }
+                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new Exception("固件列表查询已中断"); }
+                }
+            }
         }
+        if (data == null) throw new Exception("无法获取固件列表（已重试 3 次）："
+                + (last != null && last.getMessage() != null ? last.getMessage() : String.valueOf(last))
+                + "。请检查手机网络后重试，或在电脑上自行下载 IPSW 后通过“导入已下载的 IPSW”使用。");
         JSONArray out = new JSONArray();
         JSONArray fws = data.optJSONArray("firmwares");
         for (int i = 0; fws != null && i < fws.length(); i++) {
@@ -590,7 +604,7 @@ final class Core implements Engine.Listener {
                             : "恢复完成！");
                 } else {
                     put(restore, "status", "error");
-                    put(restore, "step", (dryRun ? "测试失败" : "失败") + "（退出码 " + code + "）。请查看日志。");
+                    put(restore, "step", (dryRun ? "测试失败" : "失败") + "（退出码 " + code + "）。Mac 通常会自动回到 DFU/恢复模式，等它重新连接后可直接重试（IPSW 已保留，无需重新下载）。请查看日志。");
                 }
             }
         });
