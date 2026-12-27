@@ -1,5 +1,6 @@
 package app.dfumac;
 
+import android.annotation.SuppressLint;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -68,6 +69,8 @@ final class UsbMonitor {
         this.isRestoring = isRestoring;
     }
 
+    // RECEIVER_NOT_EXPORTED 是 API 33 才有的参数；30–32 上只能用两参数版本
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     void start() {
         IntentFilter f = new IntentFilter(ACTION_USB_PERMISSION);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

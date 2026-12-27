@@ -191,6 +191,19 @@ docs/                          截图
   `Device is back in DFU mode, ECID …`，便于核对机型与固件是否匹配。
 - versionName `1.0.3`，versionCode `4`。
 
+### 1.0.4
+
+- **审计问题修复**：
+  - WebView 增加导航拦截：只放行 `file:///android_asset/`，其余链接交给系统浏览器。此前导航到远程页面后
+    `window.DFU` 桥接依然有效，那个页面可以删除固件、发起下载或恢复；
+  - 固件列表查询改为后台线程 + 10 分钟缓存（失败 15 秒后可重试），`/api/firmwares` 立即返回
+    `{"pending":true}`，界面自动轮询结果，不再把 JS 线程阻塞最长约两分钟；
+  - IPSW 扩展名大小写不敏感，`.IPSW` 导入后不会再从列表里"消失"；
+  - 屏幕常亮只在下装/恢复进行时开启，空闲不再耗电；
+  - Gradle wrapper 下载超时 10 s → 60 s、失败重试 3 次，慢网不再直接构建失败；
+  - CI 增加 `lintRelease` 与 `apksigner verify`，静态检查或签名异常会阻断产物。
+- versionName `1.0.4`，versionCode `5`。
+
 ## 从源码构建
 
 环境要求：JDK 17+，Android SDK（NDK r30、platform 36），以及

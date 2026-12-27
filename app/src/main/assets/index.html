@@ -204,6 +204,15 @@ async function loadFirmwares(id) {
   $("fwList").innerHTML = "";
   try {
     const j = await api("/api/firmwares?id=" + encodeURIComponent(id));
+    if (j.pending) {
+      // 查询在后台线程进行，避免阻塞页面；稍后再取一次结果
+      setTimeout(() => {
+        if (lastState && lastState.device && lastState.device.PRODUCT === id) loadFirmwares(id);
+        else loadedFwFor = null;
+      }, 2500);
+      return;
+    }
+    if (j.error) throw new Error(j.error);
     const signed = j.firmwares.filter(f => f.signed);
     $("fwStatus").textContent = signed.length
       ? `${j.name || id}。推荐使用最新版本。`

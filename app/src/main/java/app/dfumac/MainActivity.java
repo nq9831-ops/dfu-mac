@@ -4,24 +4,43 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.window.OnBackInvokedDispatcher;
 
 public class MainActivity extends Activity {
     private WebView web;
     private Core core;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Runnable keepAwake = new Runnable() {
+        @Override
+        public void run() {
+            // 只有下载/恢复进行时才常亮，避免空闲时也一直亮屏耗电
+            if (core != null && core.isBusy()) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+            ui.postDelayed(this, 2000);
+        }
+    };
 
     /** 暴露给 Web UI 的桥接，即 window.DFU。 */
     public static final class Bridge {
@@ -73,7 +92,6 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -89,6 +107,22 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         web.setBackgroundColor(getColor(R.color.bg));
         web.addJavascriptInterface(new Bridge(this), "DFU");
+        // 页面里的外链（例如仓库地址）必须交给系统浏览器：一旦 WebView 导航到远程页面，
+        // window.DFU 仍然可用，那个页面就能调用删除固件、开始恢复等操作。
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri.toString().startsWith("file:///android_asset/")) return false;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (ActivityNotFoundException ignored) {
+                    // 没有可处理该链接的应用时安静忽略
+                }
+                return true;
+            }
+        });
+        ui.post(keepAwake);
         // 如果没有 WebChromeClient，WebView 会静默丢弃 alert()/confirm()，
         // confirm() 会返回 false，导致“开始”按钮点了没有反应。
         web.setWebChromeClient(new WebChromeClient() {
@@ -151,6 +185,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacks(keepAwake);
         if (isFinishing() && !core.isBusy()) EngineService.stop(this);
         web.destroy();
         super.onDestroy();

@@ -52,6 +52,15 @@ jobs:
       - name: Build release APK
         run: ./gradlew assembleRelease --no-daemon
 
+      - name: Lint
+        run: ./gradlew lintRelease --no-daemon
+
+      - name: Verify APK signature
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          BT="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs "$APK"
+
       - name: Collect APK
         run: |
           APK=app/build/outputs/apk/release/app-release.apk

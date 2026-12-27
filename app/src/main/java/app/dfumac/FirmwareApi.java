@@ -12,6 +12,10 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Arrays;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 /** 固件列表查询（ipsw.me）与本机 IPSW 文件管理。 */
@@ -20,16 +24,62 @@ final class FirmwareApi {
     private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z]+\\d+,\\d+");
     private static final String[] FIRMWARE_KEYS =
             {"version", "buildid", "url", "filesize", "sha1sum", "releasedate", "signed"};
+    private static final long CACHE_MS = 10 * 60 * 1000L;
+    private static final long ERROR_CACHE_MS = 15000L;
 
     private final File ipswDir;
+    private final Map<String, Cached> cache = new ConcurrentHashMap<>();
+    private final Set<String> fetching = ConcurrentHashMap.newKeySet();
+
+    private static final class Cached {
+        final JSONObject json;
+        final long at;
+
+        Cached(JSONObject json, long at) {
+            this.json = json;
+            this.at = at;
+        }
+    }
 
     FirmwareApi(File ipswDir) {
         this.ipswDir = ipswDir;
     }
 
-    /** 查询某机型 Apple 仍在签名的固件（失败重试 3 次，递增退避）。 */
-    JSONObject query(String id) throws Exception {
+    /**
+     * 不阻塞 Web UI：命中缓存立即返回，否则启动后台查询并先返回 {"pending":true}，
+     * 界面稍后再取一次。原来同步查询最长会卡住 JS 线程两分钟。
+     */
+    JSONObject firmwares(String id) throws JSONException {
         if (id == null || !IDENTIFIER.matcher(id).matches()) throw new IllegalArgumentException("无效的标识符");
+        Cached c = cache.get(id);
+        if (c != null) {
+            long ttl = c.json.has("error") ? ERROR_CACHE_MS : CACHE_MS;
+            if (System.currentTimeMillis() - c.at < ttl) return c.json;
+        }
+        if (fetching.add(id)) {
+            Util.startThread("firmware-" + id, () -> {
+                JSONObject out = null;
+                try {
+                    out = fetch(id);
+                } catch (Exception e) {
+                    JSONObject err = new JSONObject();
+                    try {
+                        err.put("error", e.getMessage() == null ? e.toString() : e.getMessage());
+                        err.put("identifier", id);
+                    } catch (JSONException ignored) {
+                    }
+                    out = err;
+                } finally {
+                    fetching.remove(id);
+                }
+                cache.put(id, new Cached(out, System.currentTimeMillis()));
+            });
+        }
+        return new JSONObject().put("pending", true).put("identifier", id);
+    }
+
+    /** 查询某机型 Apple 仍在签名的固件（失败重试 3 次，递增退避）。 */
+    private JSONObject fetch(String id) throws Exception {
         JSONObject data = null;
         Exception last = null;
         for (int attempt = 1; attempt <= 3 && data == null; attempt++) {
@@ -76,7 +126,7 @@ final class FirmwareApi {
         if (list != null) {
             Arrays.sort(list);
             for (File f : list) {
-                if (f.getName().endsWith(".ipsw")) {
+                if (isIpsw(f.getName())) {
                     files.put(new JSONObject().put("file", f.getName()).put("size", f.length()));
                 }
             }
@@ -91,7 +141,12 @@ final class FirmwareApi {
     /** 把用户传来的文件名解析为 ipsw 目录下的真实文件，拒绝目录穿越与非 .ipsw。 */
     File resolve(String name) throws IOException {
         File f = new File(ipswDir, new File(name).getName());
-        if (!f.getName().endsWith(".ipsw") || !f.isFile()) throw new IOException("文件不存在");
+        if (!isIpsw(f.getName()) || !f.isFile()) throw new IOException("文件不存在");
         return f;
+    }
+
+    /** 扩展名大小写不敏感：从浏览器下载的文件常常是 .IPSW。 */
+    private static boolean isIpsw(String name) {
+        return name != null && name.toLowerCase(Locale.US).endsWith(".ipsw");
     }
 }

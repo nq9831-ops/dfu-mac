@@ -84,7 +84,7 @@ final class Core implements Engine.Listener {
                 case "GET /api/state":
                     return state(Util.parseLong(uri.getQueryParameter("since"))).toString();
                 case "GET /api/firmwares":
-                    return ipsws.query(uri.getQueryParameter("id")).toString();
+                    return ipsws.firmwares(uri.getQueryParameter("id")).toString();
                 case "GET /api/ipsws":
                     return ipsws.localIpsws().toString();
                 case "POST /api/download":
