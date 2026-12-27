@@ -60,7 +60,7 @@ repo() {  # prints "<url> <ref>" (macOS ships bash 3.2, which has no associative
     libusbmuxd) echo "$L/libusbmuxd.git 93eb168bf6b07472d17781328c21df0c60300524" ;;
     libtatsu) echo "$L/libtatsu.git e7d6ad13ef928aa609d0ccdfc586f7d6e8e049bf" ;;
     libimobiledevice) echo "$L/libimobiledevice.git fa0f79190142bc309307967c058f89c1b36eb6b8" ;;
-    libirecovery) echo "$L/libirecovery.git 93c117c29b1f6669bc4ceca8b84e1df06449fe33" ;;
+    libirecovery) echo "$L/libirecovery.git d767ca577ad4bc365570a7ef079c8d9a8ab03baa" ;;
     usbmuxd) echo "$L/usbmuxd.git 3ded00c9985a5108cfc7591a309f9a23d57a8cba" ;;
     idevicerestore) echo "$L/idevicerestore.git ed14f0693d80947f539c2a7597999fb90ee1dcf9" ;;
     *) echo "unknown repo: $1" >&2; exit 1 ;;
@@ -207,7 +207,15 @@ fi
 # idevicerestore: on Android every time the Mac re-enumerates the user may have to accept a
 # USB permission prompt, so the reconnect timeouts (10–60 s) are raised to 3 minutes.
 apply_patch "$SRC/idevicerestore" "$HERE/patches/idevicerestore-android-timeouts.patch"
+# 2026 款 Mac（A18 Pro，如 Mac17,5 "Neo"）在 iBSS 之后不重新枚举 USB，恢复模式改走
+# KIS/Debug USB 的 RSM 隧道——需要 libirecovery 的 kis_watch 轮询（2529f28，已随
+# d767ca5 pin 引入）才能看到模式切换。iBSS 后设备短暂转换期间 irecv 打开可能失败，
+# 而 irecv_open_with_ecid_and_attempts 在失败重试时会对同一指针 free 两次（直接崩溃），
+# 这里改由 dfu.c 驱动重试并清空指针（补丁移植自 Apache-2.0 的 restorekit）。
+apply_patch "$SRC/idevicerestore" "$HERE/patches/idevicerestore-dfu-open-retry.patch"
 grep -q "DFU_ANDROID: KIS" "$SRC/idevicerestore/src/dfu.c" \
+  || { echo "Couldn't patch idevicerestore" >&2; exit 1; }
+grep -q "dfu_open_with_ecid_retry" "$SRC/idevicerestore/src/dfu.c" \
   || { echo "Couldn't patch idevicerestore" >&2; exit 1; }
 
 LIBS_COMMON=(-limobiledevice-glue-1.0 -lplist-2.0)
