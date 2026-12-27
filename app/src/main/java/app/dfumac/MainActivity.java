@@ -3,6 +3,7 @@ package app.dfumac;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Insets;
@@ -10,7 +11,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.app.AlertDialog;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
 import android.webkit.WebChromeClient;
@@ -57,7 +57,7 @@ public class MainActivity extends Activity {
     /** 打开 Android 分享面板并带上给定文本（用于分享日志）。 */
     void shareText(String text) {
         Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-        startActivity(Intent.createChooser(send, "分享日志"));
+        startActivity(Intent.createChooser(send, getString(R.string.share_log)));
     }
 
     @Override
@@ -76,7 +76,7 @@ public class MainActivity extends Activity {
 
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, 1);
         }
 
         core = Core.get(this);
@@ -95,7 +95,7 @@ public class MainActivity extends Activity {
             public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
-                        .setPositiveButton("确定", (d, w) -> result.confirm())
+                        .setPositiveButton(getString(R.string.ok), (d, w) -> result.confirm())
                         .setOnCancelListener(d -> result.confirm())
                         .show();
                 return true;
@@ -105,8 +105,8 @@ public class MainActivity extends Activity {
             public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this)
                         .setMessage(message)
-                        .setPositiveButton("确定", (d, w) -> result.confirm())
-                        .setNegativeButton("取消", (d, w) -> result.cancel())
+                        .setPositiveButton(getString(R.string.ok), (d, w) -> result.confirm())
+                        .setNegativeButton(getString(R.string.cancel), (d, w) -> result.cancel())
                         .setOnCancelListener(d -> result.cancel())
                         .show();
                 return true;

@@ -3,16 +3,23 @@ package app.dfumac;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.database.Cursor;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbManager;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.PowerManager;
 import android.os.StatFs;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.provider.OpenableColumns;
 
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -26,6 +33,7 @@ import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -74,6 +82,7 @@ final class Core implements Engine.Listener {
     private final Set<String> permissionAsked = new HashSet<>();
     private final Map<String, Long> firstSeen = new HashMap<>();
     private volatile boolean cancelDownload;
+    private volatile boolean forceForTests;   // 仅调试构建生效，见 startRestore
 
     private Core(Context ctx) {
         this.ctx = ctx;
@@ -163,8 +172,8 @@ final class Core implements Engine.Listener {
         }
         if (restoring) {
             addLog("[USB] Android 正在请求使用 Mac 的权限：请同意该请求");
-            android.os.Vibrator v = ctx.getSystemService(android.os.Vibrator.class);
-            if (v != null) v.vibrate(android.os.VibrationEffect.createWaveform(new long[]{0, 400, 200, 400}, -1));
+            Vibrator v = ctx.getSystemService(Vibrator.class);
+            if (v != null) v.vibrate(VibrationEffect.createWaveform(new long[] {0, 400, 200, 400}, -1));
         }
         Intent i = new Intent(ACTION_USB_PERMISSION).setPackage(ctx.getPackageName());
         PendingIntent pi = PendingIntent.getBroadcast(ctx, 0, i,
@@ -175,7 +184,7 @@ final class Core implements Engine.Listener {
     private static int[] busAddr(String name) {
         String[] p = name.split("/");  // /dev/bus/usb/001/002
         try {
-            return new int[]{Integer.parseInt(p[p.length - 2]), Integer.parseInt(p[p.length - 1])};
+            return new int[] {Integer.parseInt(p[p.length - 2]), Integer.parseInt(p[p.length - 1])};
         } catch (RuntimeException e) {
             return null;
         }
@@ -325,8 +334,12 @@ final class Core implements Engine.Listener {
             } catch (Exception e) {
                 last = e;
                 if (attempt < 3) {
-                    try { Thread.sleep(1500L * attempt); }
-                    catch (InterruptedException ie) { Thread.currentThread().interrupt(); throw new Exception("固件列表查询已中断"); }
+                    try {
+                        Thread.sleep(1500L * attempt);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        throw new Exception("固件列表查询已中断");
+                    }
                 }
             }
         }
@@ -335,10 +348,11 @@ final class Core implements Engine.Listener {
                 + "。请检查手机网络后重试，或在电脑上自行下载 IPSW 后通过“导入已下载的 IPSW”使用。");
         JSONArray out = new JSONArray();
         JSONArray fws = data.optJSONArray("firmwares");
+        String[] keys = {"version", "buildid", "url", "filesize", "sha1sum", "releasedate", "signed"};
         for (int i = 0; fws != null && i < fws.length(); i++) {
             JSONObject f = fws.getJSONObject(i);
             JSONObject o = new JSONObject();
-            for (String k : new String[]{"version", "buildid", "url", "filesize", "sha1sum", "releasedate", "signed"}) {
+            for (String k : keys) {
                 o.put(k, f.opt(k));
             }
             out.put(o);
@@ -358,7 +372,10 @@ final class Core implements Engine.Listener {
             }
         }
         StatFs st = new StatFs(ipswDir.getAbsolutePath());
-        return new JSONObject().put("files", files).put("free", st.getAvailableBytes()).put("total", st.getTotalBytes());
+        return new JSONObject()
+                .put("files", files)
+                .put("free", st.getAvailableBytes())
+                .put("total", st.getTotalBytes());
     }
 
     private File safeIpsw(String name) throws IOException {
@@ -475,8 +492,8 @@ final class Core implements Engine.Listener {
     void importIpsw(Uri uri) {
         String name = null;
         long size = -1;
-        try (android.database.Cursor c = ctx.getContentResolver().query(uri,
-                new String[]{android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE},
+        try (Cursor c = ctx.getContentResolver().query(uri,
+                new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE},
                 null, null, null)) {
             if (c != null && c.moveToFirst()) {
                 name = c.getString(0);
@@ -500,7 +517,7 @@ final class Core implements Engine.Listener {
             put(download, "speed", 0);
             put(download, "status", "copying");
             put(download, "error", JSONObject.NULL);
-            if (!fname.toLowerCase(java.util.Locale.ROOT).endsWith(".ipsw")) {
+            if (!fname.toLowerCase(Locale.ROOT).endsWith(".ipsw")) {
                 put(download, "status", "error");
                 put(download, "error", "“" + fname + "” 不是 .ipsw 文件");
                 return;
@@ -563,8 +580,6 @@ final class Core implements Engine.Listener {
 
     // ------------------------------------------------------------------ 恢复
 
-    private volatile boolean forceForTests;
-
     private void startRestore(String fileName, boolean erase, boolean dryRun) throws IOException {
         File ipsw = safeIpsw(fileName);
         if (!dryRun) checkBattery();
@@ -573,7 +588,7 @@ final class Core implements Engine.Listener {
             if (downloadActive()) throw new IOException("请等待下载或导入完成");
             // 仅调试构建：让测试在没有连接 Mac 的情况下也能驱动引擎
             boolean debugForce = forceForTests
-                    && (ctx.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+                    && (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             if (device == null && !debugForce) throw new IOException("未连接处于 DFU 模式的 Mac");
             restore = idleRestore();
             put(restore, "status", "running");
@@ -604,7 +619,9 @@ final class Core implements Engine.Listener {
                             : "恢复完成！");
                 } else {
                     put(restore, "status", "error");
-                    put(restore, "step", (dryRun ? "测试失败" : "失败") + "（退出码 " + code + "）。Mac 通常会自动回到 DFU/恢复模式，等它重新连接后可直接重试（IPSW 已保留，无需重新下载）。请查看日志。");
+                    put(restore, "step", (dryRun ? "测试失败" : "失败") + "（退出码 " + code + "）。"
+                            + "Mac 通常会自动回到 DFU/恢复模式，等它重新连接后可直接重试"
+                            + "（IPSW 已保留，无需重新下载）。请查看日志。");
                 }
             }
         });
@@ -612,8 +629,8 @@ final class Core implements Engine.Listener {
 
     /** Mac 可能通过数据线从手机取电；电量过低时不要开始恢复。 */
     private void checkBattery() throws IOException {
-        android.os.BatteryManager bm = (android.os.BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
-        int level = bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+        BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
+        int level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         if (level > 0 && level < 30 && !bm.isCharging()) {
             throw new IOException("当前电量 " + level + "%。开始前请先充电到 30% 以上。");
         }
@@ -664,7 +681,7 @@ final class Core implements Engine.Listener {
     }
 
     private static byte[] readAll(InputStream in) throws IOException {
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];
         int n;
         while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
@@ -685,7 +702,7 @@ final class Core implements Engine.Listener {
             v /= 1024;
             i++;
         }
-        return String.format(java.util.Locale.US, "%.1f %s", v, u[i]);
+        return String.format(Locale.US, "%.1f %s", v, u[i]);
     }
 
     private void copyAsset(String asset, File dest) {

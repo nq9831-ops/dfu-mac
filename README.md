@@ -82,13 +82,34 @@ DFU Mac 将 [idevicerestore](https://github.com/libimobiledevice/idevicerestore)
   超时（10–60 秒 → 3 分钟），给用户留出点允许 USB 权限弹窗的时间。
 
 UI 是单个 HTML 页面（[`app/src/main/assets/index.html`](app/src/main/assets/index.html)），
-运行在 WebView 中，由 [`Core.java`](app/src/main/java/app/dfumac/Core.java) 提供桥接；
+运行在 WebView 中，页面通过 `window.DFU`（[`MainActivity.Bridge`](app/src/main/java/app/dfumac/MainActivity.java)）
+调用 [`Core.java`](app/src/main/java/app/dfumac/Core.java) 的小型 JSON API；
 JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
 
 **DFU 切 Recovery 不再要求断开 USB**：Apple silicon Mac 的 DFU 经 KIS "Debug USB" 呈现，
 发送 iBSS 后设备可以不重新枚举 USB，直接在同一连接上以恢复模式应答。上游
 `e201b9f "dfu: Don't require a disconnect after iBSS"` 修复了 idevicerestore 死等断开的问题，
 本项目已包含该修复（详见下文修复记录）。
+
+## 项目结构
+
+```
+app/                           Android 应用
+  src/main/java/app/dfumac/
+    MainActivity.java          WebView 容器与 window.DFU 桥接（JS ↔ Java）
+    Core.java                  USB 监视、固件查询/下载/导入、恢复流程
+    Engine.java                libdfuengine.so 的 JNI 声明
+    EngineService.java         前台服务，保持进程存活
+  src/main/assets/index.html   单页 UI
+  src/main/res/                图标、主题、字符串、USB 设备过滤（xml/device_filter.xml）
+native/
+  build.sh                     交叉编译全部原生依赖（arm64-v8a）
+  engine/dfuengine.c           JNI 桥：libusb 注入、usbmuxd 线程、日志转发
+  patches/                     libusb 与 idevicerestore 的 Android 补丁
+signing/                       随仓库分发的发布签名（PKCS12）
+docs/                          截图
+.github/workflows/             CI：交叉编译 + 打包 APK
+```
 
 ## 修复记录（本维护版）
 

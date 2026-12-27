@@ -27,7 +27,8 @@ public class EngineService extends Service {
     public void onCreate() {
         super.onCreate();
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CHANNEL, "DFU Mac", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(
+                new NotificationChannel(CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW));
     }
 
     @Override
@@ -36,8 +37,8 @@ public class EngineService extends Service {
                 PendingIntent.FLAG_IMMUTABLE);
         Notification n = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_notification)
-                .setContentTitle("DFU Mac")
-                .setContentText("随时可以开始恢复你的 Mac。过程中请保持应用开启。")
+                .setContentTitle(getString(R.string.app_name))
+                .setContentText(getString(R.string.notification_text))
                 .setContentIntent(open)
                 .setOngoing(true)
                 .build();

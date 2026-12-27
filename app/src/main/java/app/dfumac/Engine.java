@@ -6,6 +6,8 @@ import android.hardware.usb.UsbManager;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
+import java.util.Locale;
+
 /** libdfuengine.so（idevicerestore + usbmuxd + libirecovery + 打过补丁的 libusb）的 JNI 绑定。 */
 final class Engine {
     private static final String TAG = "DfuEngine";
@@ -31,7 +33,7 @@ final class Engine {
     static native int nativeRestore(String ipswPath, String cacheDir, boolean erase, boolean dryRun);
 
     static String deviceName(int bus, int addr) {
-        return String.format(java.util.Locale.US, "/dev/bus/usb/%03d/%03d", bus, addr);
+        return String.format(Locale.US, "/dev/bus/usb/%03d/%03d", bus, addr);
     }
 
     /**
