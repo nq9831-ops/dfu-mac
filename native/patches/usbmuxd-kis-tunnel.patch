@@ -1,0 +1,2261 @@
+diff --git a/src/device.c b/src/device.c
+index ce73718..59329aa 100644
+--- a/src/device.c
++++ b/src/device.c
+@@ -209,7 +209,7 @@ static int send_packet(struct mux_device *dev, enum mux_protocol proto, void *he
+ 
+ 	int total = mux_header_size + hdrlen + length;
+ 
+-	if(total > USB_MTU) {
++	if(total > usb_mux_mtu(dev->usbdev)) {
+ 		usbmuxd_log(LL_ERROR, "Tried to send packet larger than USB MTU (hdr %d data %d total %d) to device %d", hdrlen, length, total, dev->id);
+ 		return -1;
+ 	}
+@@ -381,7 +381,9 @@ int device_start_connect(int device_id, uint16_t dport, struct mux_client *clien
+ 	conn->tx_win = 131072;
+ 	conn->rx_recvd = 0;
+ 	conn->flags = 0;
+-	conn->max_payload = USB_MTU - sizeof(struct mux_header) - sizeof(struct tcphdr);
++	/* KIS-tunnelled restore devices reject larger frames with a read
++	 * overrun (see usb_mux_mtu) */
++	conn->max_payload = usb_mux_mtu(dev->usbdev) - sizeof(struct mux_header) - sizeof(struct tcphdr);
+ 
+ 	conn->ob_buf = malloc(CONN_OUTBUF_SIZE);
+ 	conn->ob_capacity = CONN_OUTBUF_SIZE;
+diff --git a/src/usb.c b/src/usb.c
+index d0e9afc..fa565ea 100644
+--- a/src/usb.c
++++ b/src/usb.c
+@@ -63,6 +63,9 @@ struct usb_device {
+ 	int wMaxPacketSize;
+ 	uint64_t speed;
+ 	struct libusb_device_descriptor devdesc;
++	/* the KIS RSM tunnel this device sits behind, when it is a tunnelled
++	 * virtual device rather than a libusb one */
++	struct kis_tunnel *tunnel;
+ };
+ 
+ struct mode_context {
+@@ -83,6 +86,16 @@ static int device_hotplug = 1;
+ 
+ static void usb_disconnect(struct usb_device *dev)
+ {
++	if(dev->tunnel) {
++		/* a KIS-tunnelled virtual device: the worker thread owns the
++		 * transport; it reuses the tunnel for the next stage */
++		usb_kis_detach(dev->tunnel, dev);
++		dev->tunnel = NULL;
++		collection_remove(&device_list, dev);
++		free(dev);
++		return;
++	}
++
+ 	if(!dev->handle) {
+ 		return;
+ 	}
+@@ -176,7 +189,13 @@ static void tx_callback(struct libusb_transfer *xfer)
+ int usb_send(struct usb_device *dev, const unsigned char *buf, int length)
+ {
+ 	int res;
+-	struct libusb_transfer *xfer = libusb_alloc_transfer(0);
++	struct libusb_transfer *xfer;
++
++	if(dev->tunnel) {
++		/* takes ownership of buf on success, like the libusb path below */
++		return usb_kis_send(dev->tunnel, (unsigned char*)buf, length);
++	}
++	xfer = libusb_alloc_transfer(0);
+ 	libusb_fill_bulk_transfer(xfer, dev->handle, dev->ep_out, (void*)buf, length, tx_callback, dev, 0);
+ 	if((res = libusb_submit_transfer(xfer)) < 0) {
+ 		usbmuxd_log(LL_ERROR, "Failed to submit TX transfer %p len %d to device %d-%d: %s", buf, length, dev->bus, dev->address, libusb_error_name(res));
+@@ -753,6 +772,14 @@ static int usb_device_add(libusb_device* dev)
+ 	}
+ 	if(devdesc.idVendor != VID_APPLE)
+ 		return -1;
++	if(devdesc.idProduct == PID_APPLE_KIS) {
++		/* the KIS ("Debug USB") device: watch it for an RSM type-3
++		 * channel carrying a restore-mode device, and leave the
++		 * interface to whoever claims it first (libirecovery holds it
++		 * during the DFU and recovery stages) */
++		usb_kis_seen(bus, address);
++		return -1;
++	}
+ 	if((devdesc.idProduct != PID_APPLE_T2_COPROCESSOR) &&
+ 	   ((devdesc.idProduct < PID_APPLE_SILICON_RESTORE_LOW) ||
+ 		(devdesc.idProduct > PID_APPLE_SILICON_RESTORE_MAX)) &&
+@@ -837,8 +864,12 @@ int usb_discover(void)
+ 	usbmuxd_log(LL_SPEW, "usb_discover: scanning %d devices", cnt);
+ 
+ 	// Mark all devices as dead, and do a mark-sweep like
+-	// collection of dead devices
++	// collection of dead devices. Tunnelled devices are managed by
++	// their worker thread and are not in the libusb list.
+ 	FOREACH(struct usb_device *usbdev, &device_list) {
++		if(usbdev->tunnel) {
++			continue;
++		}
+ 		usbdev->alive = 0;
+ 	} ENDFOREACH
+ 
+@@ -867,7 +898,7 @@ int usb_discover(void)
+ 
+ const char *usb_get_serial(struct usb_device *dev)
+ {
+-	if(!dev->handle) {
++	if(!dev->handle && !dev->tunnel) {
+ 		return NULL;
+ 	}
+ 	return dev->serial;
+@@ -875,7 +906,7 @@ const char *usb_get_serial(struct usb_device *dev)
+ 
+ uint32_t usb_get_location(struct usb_device *dev)
+ {
+-	if(!dev->handle) {
++	if(!dev->handle && !dev->tunnel) {
+ 		return 0;
+ 	}
+ 	return (dev->bus << 16) | dev->address;
+@@ -883,7 +914,7 @@ uint32_t usb_get_location(struct usb_device *dev)
+ 
+ uint16_t usb_get_pid(struct usb_device *dev)
+ {
+-	if(!dev->handle) {
++	if(!dev->handle && !dev->tunnel) {
+ 		return 0;
+ 	}
+ 	return dev->devdesc.idProduct;
+@@ -891,12 +922,68 @@ uint16_t usb_get_pid(struct usb_device *dev)
+ 
+ uint64_t usb_get_speed(struct usb_device *dev)
+ {
+-	if (!dev->handle) {
++	if (!dev->handle && !dev->tunnel) {
+ 		return 0;
+ 	}
+ 	return dev->speed;
+ }
+ 
++int usb_mux_mtu(struct usb_device *dev)
++{
++	/* the KIS-tunnelled 12ac is High Speed and overruns on 48 KiB frames */
++	return dev->tunnel ? USB_MTU_TUNNEL : USB_MTU;
++}
++
++struct usb_device *usb_tunnel_dev_alloc(struct kis_tunnel *t, uint8_t bus, const char *serial,
++	uint16_t pid, uint8_t ep_in, uint8_t ep_out, int maxpkt)
++{
++	struct usb_device *dev = (struct usb_device*)malloc(sizeof(*dev));
++	size_t di;
++
++	if(!dev) {
++		return NULL;
++	}
++	memset(dev, 0, sizeof(*dev));
++	dev->tunnel = t;
++	dev->bus = bus;
++	dev->address = 0xFE; /* real USB addresses only go to 127 */
++	snprintf(dev->serial, sizeof(dev->serial), "%s", serial ? serial : "");
++	/* new style UDID: add hyphen between first 8 and following 16 digits */
++	di = strlen(dev->serial);
++	if (di == 24) {
++		memmove(&dev->serial[9], &dev->serial[8], 16);
++		dev->serial[8] = '-';
++		dev->serial[di+1] = '\0';
++	}
++	dev->devdesc.idVendor = VID_APPLE;
++	dev->devdesc.idProduct = pid;
++	dev->interface = 0;
++	dev->ep_in = ep_in;
++	dev->ep_out = ep_out;
++	dev->wMaxPacketSize = maxpkt > 0 ? maxpkt : 64;
++	dev->speed = 480000000;
++	dev->alive = 1;
++	usb_kis_ref(t); /* the virtual device holds a reference */
++	return dev;
++}
++
++int usb_tunnel_dev_attach(struct usb_device *dev)
++{
++	/* main thread only: usbmuxd's device list is not locked */
++	collection_add(&device_list, dev);
++	if(device_add(dev) < 0) {
++		collection_remove(&device_list, dev);
++		usbmuxd_log(LL_ERROR, "Tunnelled device could not be registered with usbmuxd");
++		return -1;
++	}
++	return 0;
++}
++
++void usb_tunnel_dev_mark_dead(struct usb_device *dev)
++{
++	dev->alive = 0;
++}
++
+ void usb_get_fds(struct fdlist *list)
+ {
+ 	const struct libusb_pollfd **usbfds;
+@@ -904,14 +991,16 @@ void usb_get_fds(struct fdlist *list)
+ 	usbfds = libusb_get_pollfds(NULL);
+ 	if(!usbfds) {
+ 		usbmuxd_log(LL_ERROR, "libusb_get_pollfds failed");
+-		return;
+-	}
+-	p = usbfds;
+-	while(*p) {
+-		fdlist_add(list, FD_USB, (*p)->fd, (*p)->events);
+-		p++;
++	} else {
++		p = usbfds;
++		while(*p) {
++			fdlist_add(list, FD_USB, (*p)->fd, (*p)->events);
++			p++;
++		}
++		free(usbfds);
+ 	}
+-	free(usbfds);
++	/* wakes the main loop for tunnel events (new devices, received data) */
++	usb_kis_get_fds(list);
+ }
+ 
+ void usb_autodiscover(int enable)
+@@ -967,6 +1056,9 @@ int usb_process(void)
+ 		return res;
+ 	}
+ 
++	// attach tunnelled devices that came up and deliver what they received
++	usb_kis_dispatch();
++
+ 	// reap devices marked dead due to an RX error
+ 	reap_dead_devices();
+ 
+@@ -1001,6 +1093,8 @@ int usb_process_timeout(int msec)
+ 			usbmuxd_log(LL_ERROR, "libusb_handle_events_timeout failed: %s", libusb_error_name(res));
+ 			return res;
+ 		}
++		// attach tunnelled devices and deliver what they received
++		usb_kis_dispatch();
+ 		// reap devices marked dead due to an RX error
+ 		reap_dead_devices();
+ 		get_tick_count(&tcur);
+@@ -1020,6 +1114,7 @@ static int usb_hotplug_cb(libusb_context *ctx, libusb_device *device, libusb_hot
+ 	} else if (LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT == event) {
+ 		uint8_t bus = libusb_get_bus_number(device);
+ 		uint8_t address = libusb_get_device_address(device);
++		usb_kis_gone(bus, address);
+ 		FOREACH(struct usb_device *usbdev, &device_list) {
+ 			if(usbdev->bus == bus && usbdev->address == address) {
+ 				usbdev->alive = 0;
+@@ -1049,6 +1144,8 @@ int usb_init(void)
+ 		return -1;
+ 	}
+ 
++	usb_kis_init();
++
+ #if LIBUSB_API_VERSION >= 0x01000106
+ 	libusb_set_option(NULL, LIBUSB_OPTION_LOG_LEVEL, (log_level >= LL_DEBUG ? LIBUSB_LOG_LEVEL_DEBUG: (log_level >= LL_WARNING ? LIBUSB_LOG_LEVEL_WARNING: LIBUSB_LOG_LEVEL_NONE)));
+ #else
+@@ -1093,5 +1190,6 @@ void usb_shutdown(void)
+ 		usb_disconnect(usbdev);
+ 	} ENDFOREACH
+ 	collection_free(&device_list);
++	usb_kis_shutdown();
+ 	libusb_exit(NULL);
+ }
+diff --git a/src/usb.h b/src/usb.h
+index 4e44cce..29aa689 100644
+--- a/src/usb.h
++++ b/src/usb.h
+@@ -49,6 +49,11 @@
+ #define PID_APPLE_T2_COPROCESSOR 0x8600
+ #define PID_APPLE_SILICON_RESTORE_LOW 0x1901
+ #define PID_APPLE_SILICON_RESTORE_MAX 0x1905
++#define PID_APPLE_KIS 0x1881
++
++/* KIS-tunnelled 12ac devices are High Speed and reject mux frames beyond
++ * 32 KiB with a read overrun, so their frames stay smaller than USB_MTU. */
++#define USB_MTU_TUNNEL (32 * 1024)
+ 
+ #define ENV_DEVICE_MODE "USBMUXD_DEFAULT_DEVICE_MODE"
+ #define APPLE_VEND_SPECIFIC_GET_MODE 0x45
+@@ -56,6 +61,23 @@
+ 
+ struct usb_device;
+ 
++/* --------------------------------------------------------- KIS RSM tunnel */
++struct kis_tunnel;
++
++void usb_kis_init(void);
++void usb_kis_shutdown(void);
++void usb_kis_seen(uint8_t bus, uint8_t address);
++void usb_kis_gone(uint8_t bus, uint8_t address);
++void usb_kis_get_fds(struct fdlist *list);
++void usb_kis_dispatch(void);
++void usb_kis_ref(struct kis_tunnel *t);
++int usb_kis_send(struct kis_tunnel *t, unsigned char *buf, int length);
++void usb_kis_detach(struct kis_tunnel *t, struct usb_device *dev);
++struct usb_device *usb_tunnel_dev_alloc(struct kis_tunnel *t, uint8_t bus, const char *serial,
++	uint16_t pid, uint8_t ep_in, uint8_t ep_out, int maxpkt);
++int usb_tunnel_dev_attach(struct usb_device *dev);
++void usb_tunnel_dev_mark_dead(struct usb_device *dev);
++
+ int usb_init(void);
+ void usb_shutdown(void);
+ const char *usb_get_serial(struct usb_device *dev);
+@@ -69,5 +91,6 @@ int usb_discover(void);
+ void usb_autodiscover(int enable);
+ int usb_process(void);
+ int usb_process_timeout(int msec);
++int usb_mux_mtu(struct usb_device *dev);
+ 
+ #endif
+diff --git a/src/usb_kis.c b/src/usb_kis.c
+new file mode 100644
+index 0000000..cef8f9b
+--- /dev/null
++++ b/src/usb_kis.c
+@@ -0,0 +1,1945 @@
++/*
++ * usb_kis.c
++ *
++ * A KIS ("Debug USB", 05ac:1881) RSM type-3 tunnel for usbmuxd.
++ *
++ * A Mac whose only USB link is USB2 (e.g. A18 Pro "Neo", Mac17,5) routes the
++ * port through its Debug USB controller. Its restore-mode device (05ac:12ac,
++ * the usbmux one) never shows up on the bus; it only exists behind an RSM
++ * channel of type 3, a virtual host controller that carries the device's EP0
++ * and its two mux bulk endpoints. macOS tunnels it in its own usbmuxd and
++ * Windows in AppleKIS; this is the same for Linux, as a thread inside this
++ * usbmuxd. The KIS request framing and the RSM rings are ports of the
++ * LGPL-2.1 code in libirecovery (kis_link/rsm_* in src/libirecovery.c); the
++ * type-3 channel protocol follows the Apache-2.0 iasis by hydazz
++ * (https://github.com/hydazz/iasis, crates/iasis/src/tunnel/{kis,rsm,vhci}.rs).
++ *
++ * One worker thread per KIS device drives everything USB-blocking: it claims
++ * the KIS interface when no other holder has it (libirecovery lets go of the
++ * claim as soon as the doorbells stop showing a recovery channel, i.e. exactly
++ * when the type-3 channel appears), opens the channel, enumerates the device
++ * behind it and registers the result as an ordinary usbmuxd usb_device. From
++ * then on usbmuxd serves it like any mux device: usb_send() queues into the
++ * tunnel, received frames come back through device_data_input() on the main
++ * thread. A stage change clears the channel's doorbells; the worker notices,
++ * the virtual device is dropped and discovery starts over, so a restore that
++ * re-enumerates comes back by itself. Because the tunnelled 12ac is a High
++ * Speed device whose firmware rejects mux frames beyond 32 KiB with a read
++ * overrun (see restorekit's usbmuxd patches), usb_mux_mtu() caps frames for
++ * tunnelled devices.
++ *
++ * Copyright (C) 2026 the DFU Mac authors.
++ * KIS/RSM portions Copyright (C) libirecovery contributors (LGPL-2.1).
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 2 or version 3.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ */
++
++#ifdef HAVE_CONFIG_H
++#include <config.h>
++#endif
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <stdint.h>
++#include <string.h>
++#include <inttypes.h>
++#include <unistd.h>
++#include <errno.h>
++#include <sys/eventfd.h>
++
++#include <libusb.h>
++#include <libimobiledevice-glue/thread.h>
++
++#include "usb.h"
++#include "device.h"
++#include "log.h"
++#include "utils.h"
++
++/* ---------------------------------------------------------------- KIS link */
++
++#define KIS_PORTAL_CONFIG 0x01
++#define KIS_PORTAL_RSM    0x10
++
++#define KIS_CMD_PCR 0
++#define KIS_CMD_PCW 1
++#define KIS_CMD_PAR 2
++#define KIS_CMD_PAW 3
++#define KIS_HEADER_SIZE  12
++#define KIS_TRAILER_SIZE 8
++#define KIS_ADDRESS_SPACE 0x0D
++#define KIS_MAX_DATA 0x10000
++#define KIS_LINK_BUFFER (KIS_MAX_DATA + 0x400)
++#define KIS_TIMEOUT_MS 5000
++
++#define KIS_INDEX_ENABLE_A 0x0A
++#define KIS_ENABLE_A_VAL   0x21
++#define KIS_INDEX_ENABLE_B 0x14
++#define KIS_ENABLE_B_VAL   0x01
++#define KIS_INDEX_PORTALS  0x16
++#define KIS_PORTALS_VAL    0x30000
++
++/* ---------------------------------------------------------------- RSM rings */
++
++#define RSM_INDEX_TIMEOUT 0x0A
++#define RSM_TIMEOUT_VAL   288000
++#define RSM_DOORBELLS     0x100
++#define RSM_DOORBELL_COUNT 256
++#define RSM_MAGIC         0x52534D31u /* "RSM1" as the doorbell words read back */
++#define RSM_TYPE_VHCI     3
++#define RSM_CHECK_MS      100
++#define RSM_RX_BUFFER     (KIS_MAX_DATA + 0x100)
++
++/* -------------------------------------------- vhci (RSM channel type 3) */
++
++#define VH_COMMANDS 0x80
++#define VH_EVENTS   0x81
++#define VH_TRANSFERS 0x84
++#define VH_DATA_OUT 0x10
++#define VH_DATA_IN  0x50
++
++#define VH_CONTROLLER_ENABLE  0x0001
++#define VH_CONTROLLER_DISABLE 0x0002
++#define VH_CONTROLLER_START   0x0003
++#define VH_CONTROLLER_TOKEN   0x0005
++#define VH_PORT_POWER_ON      0x0010
++#define VH_PORT_RESET         0x0014
++#define VH_PORT_STATUS        0x0016
++#define VH_PORT_STATUS_CHANGE 0x0018
++#define VH_DEVICE_CREATE      0x0030
++#define VH_ENDPOINT_CREATE    0x0040
++#define VH_ENDPOINT_SET_STATE 0x0042
++#define VH_ENDPOINT_REQUEST_STATE 0x0043
++#define VH_ENDPOINT_RESET     0x0044
++#define VH_TRANSFER_REQUEST   0x1000
++#define VH_CONTROL_STATUS     0x1005
++#define VH_REPLY              0x8000
++
++#define VH_SUCCESS      1
++#define VH_STALL        3
++#define VH_BAD_ARGUMENT 5
++#define VH_ACTIVE       0ull
++#define VH_PAUSED       1ull
++#define VH_STALLED      2ull
++
++#define VH_PORT 1u
++#define VH_PORT_CHANGE 0x40000ull
++#define VH_ENDPOINT_BULK 2ull
++#define VH_BULK_OUTSTANDING (2ull << 4)
++#define VH_IN_CREDITS 4
++#define VH_IN_SIZE 0x10000
++#define VH_COMMAND_TIMEOUT_MS 2000
++#define VH_PORT_CONNECT_TIMEOUT_MS 180000
++#define VH_OUT_ROOM_TIMEOUT_MS 2000
++
++#define PID_APPLE_RESTORE 0x12ac
++
++struct vh_msg {
++	uint16_t command;
++	uint16_t status;
++	uint32_t p1;
++	uint64_t p2;
++};
++
++struct tx_entry {
++	struct tx_entry *next;
++	unsigned char *buf;
++	uint32_t len;
++};
++
++/* one USB_MRU-sized piece of received bulk IN data, for the main thread */
++struct rx_entry {
++	struct rx_entry *next;
++	uint32_t len;
++	unsigned char data[];
++};
++
++enum tun_state {
++	TUN_DETACHED,  /* no virtual device */
++	TUN_ATTACHING, /* allocated, waiting for the main thread to attach it */
++	TUN_RUNNING,   /* attached and registered with usbmuxd's device list */
++};
++
++struct kis_tunnel {
++	int refs;
++	int dead; /* the KIS device is gone or usbmuxd is shutting down */
++	int draining; /* the current stage ended; no further TX accepted */
++	uint8_t bus, address; /* the KIS device */
++
++	mutex_t lock; /* guards everything in this block that the main
++	               * thread touches as well */
++	cond_t cond;
++	int state; /* enum tun_state */
++	int abort_attach; /* the worker gave up while ATTACHING */
++	struct usb_device *usbdev;
++	struct tx_entry *tx_head;
++	struct tx_entry **tx_tail;
++	struct rx_entry *rx_head;
++	struct rx_entry **rx_tail;
++
++	/* worker-thread-only state below */
++	libusb_device_handle *handle;
++	uint16_t packet; /* wMaxPacketSize of the KIS bulk endpoints */
++	uint16_t seq;
++	uint8_t *out;
++	uint8_t *in;
++
++	int rsm_dead;
++	unsigned chan;
++	uint64_t h2d, d2h;
++	uint32_t h2d_len, d2h_len;
++	uint32_t head, tail, bell, dev_head, dev_cons;
++	uint64_t checked;
++	uint8_t *rx;
++	uint32_t rx_len;
++
++	/* vhci session */
++	struct vh_msg replies[16];
++	int n_replies;
++	int port_changed;
++	uint32_t vh_addr;
++	int ep0_ready;
++	int ctl_status; /* -1 while a control transfer is in flight */
++	uint8_t *ctl_in;
++	uint32_t ctl_in_len;
++	uint32_t ctl_in_cap;
++	const unsigned char *ep0_pending;
++	uint32_t ep0_pending_len;
++	int in_ep, out_ep;
++	int in_maxpkt, out_maxpkt;
++	int in_offered, out_room;
++	uint8_t *vout; /* outgoing RSM commands, sent together */
++	uint32_t vout_len;
++	uint32_t vout_cap;
++
++	char serial[256];
++	uint16_t pid;
++};
++
++static mutex_t g_kis_lock = {0};
++static int g_kis_inited = 0;
++static int g_kis_eventfd = -1;
++#define KIS_MAX_TUNNELS 4
++static struct kis_tunnel *g_tunnels[KIS_MAX_TUNNELS];
++
++/* ------------------------------------------------------------ small helpers */
++
++static uint32_t kis_get32(const uint8_t *p)
++{
++	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++}
++
++static void kis_put32(uint8_t *p, uint32_t v)
++{
++	p[0] = v & 0xFF;
++	p[1] = (v >> 8) & 0xFF;
++	p[2] = (v >> 16) & 0xFF;
++	p[3] = (v >> 24) & 0xFF;
++}
++
++static uint64_t kis_now(void)
++{
++	return mstime64();
++}
++
++static void kis_kick_eventfd(void)
++{
++	if (g_kis_eventfd >= 0) {
++		uint64_t one = 1;
++		ssize_t r = write(g_kis_eventfd, &one, sizeof(one));
++		(void)r;
++	}
++}
++
++static void tun_ref(struct kis_tunnel *t)
++{
++	mutex_lock(&g_kis_lock);
++	t->refs++;
++	mutex_unlock(&g_kis_lock);
++}
++
++static void tun_unref(struct kis_tunnel *t)
++{
++	mutex_lock(&g_kis_lock);
++	int last = (--t->refs == 0);
++	mutex_unlock(&g_kis_lock);
++	if (!last) {
++		return;
++	}
++	usbmuxd_log(LL_INFO, "kis: tunnel %u-%u gone", t->bus, t->address);
++	cond_destroy(&t->cond);
++	mutex_destroy(&t->lock);
++	free(t->out);
++	free(t->in);
++	free(t->rx);
++	free(t->ctl_in);
++	free(t->vout);
++	free(t);
++}
++
++void usb_kis_ref(struct kis_tunnel *t)
++{
++	if (t) {
++		tun_ref(t);
++	}
++}
++
++/* ------------------------------------------------------------ KIS requests */
++
++static int kis_bulk(struct kis_tunnel *t, uint8_t ep, uint8_t *buf, int len, int *done)
++{
++	int ret = libusb_bulk_transfer(t->handle, ep, buf, len, done, KIS_TIMEOUT_MS);
++	if (ret == 0) {
++		return 0;
++	}
++	if (ret == LIBUSB_ERROR_NO_DEVICE) {
++		usbmuxd_log(LL_INFO, "kis: device %u-%u left", t->bus, t->address);
++		t->dead = 1;
++		t->rsm_dead = 1;
++		return -1;
++	}
++	if (ret == LIBUSB_ERROR_PIPE) {
++		libusb_clear_halt(t->handle, ep);
++	}
++	usbmuxd_log(LL_DEBUG, "kis: bulk %02x failed: %s", ep, libusb_error_name(ret));
++	return -1;
++}
++
++/* Send the request built in t->out and read its reply into t->in, passing over
++ * replies to earlier requests. Worker thread only. */
++static int kis_exchange(struct kis_tunnel *t, uint32_t out_len, uint32_t reply_max, uint32_t *in_len)
++{
++	uint8_t portal = t->out[3];
++	uint8_t ep = (portal == KIS_PORTAL_CONFIG) ? 1 : 3;
++	uint16_t seq = ++t->seq;
++	uint32_t want = (reply_max + t->packet - 1) / t->packet * t->packet;
++	int done = 0;
++	int pass;
++
++	if (t->dead) {
++		return -1;
++	}
++	t->out[0] = seq & 0xFF;
++	t->out[1] = seq >> 8;
++	if (kis_bulk(t, ep, t->out, (int)out_len, &done) != 0 || (uint32_t)done != out_len) {
++		return -1;
++	}
++	if (out_len % t->packet == 0) {
++		/* the device ends a transfer at a short packet */
++		if (kis_bulk(t, ep, t->out, 0, &done) != 0) {
++			return -1;
++		}
++	}
++	if (want > KIS_LINK_BUFFER) {
++		want = KIS_LINK_BUFFER;
++	}
++	for (pass = 0; pass < 4; pass++) {
++		if (kis_bulk(t, ep | 0x80, t->in, (int)want, &done) != 0) {
++			return -1;
++		}
++		if (done >= KIS_HEADER_SIZE + KIS_TRAILER_SIZE && t->in[3] == portal &&
++		    (uint32_t)(t->in[0] | (t->in[1] << 8)) == seq) {
++			*in_len = (uint32_t)done;
++			return 0;
++		}
++		usbmuxd_log(LL_DEBUG, "kis: passing over a %d byte reply for portal %02x", done, portal);
++	}
++	return -1;
++}
++
++static int kis_request(struct kis_tunnel *t, uint8_t portal, uint32_t info,
++	const uint8_t *args, uint32_t args_len, const uint8_t *data, uint32_t data_len,
++	uint32_t reply_data, uint32_t *reply_len, uint32_t *size, uint32_t *status)
++{
++	uint32_t len = args_len + data_len;
++	uint32_t in_len = 0;
++
++	if (KIS_HEADER_SIZE + len > KIS_LINK_BUFFER) {
++		return -1;
++	}
++	t->out[2] = 0xA0;
++	t->out[3] = portal;
++	kis_put32(t->out + 4, info);
++	kis_put32(t->out + 8, len);
++	if (args_len) {
++		memcpy(t->out + KIS_HEADER_SIZE, args, args_len);
++	}
++	if (data_len) {
++		memcpy(t->out + KIS_HEADER_SIZE + args_len, data, data_len);
++	}
++	if (kis_exchange(t, KIS_HEADER_SIZE + len, KIS_HEADER_SIZE + reply_data + KIS_TRAILER_SIZE, &in_len) != 0) {
++		return -1;
++	}
++	*reply_len = in_len - KIS_HEADER_SIZE - KIS_TRAILER_SIZE;
++	*size = kis_get32(t->in + in_len - 8);
++	*status = kis_get32(t->in + in_len - 4);
++	return 0;
++}
++
++static int kis_write32(struct kis_tunnel *t, uint8_t portal, uint16_t index, uint32_t value)
++{
++	uint8_t arg[4];
++	uint32_t reply_len, size, status;
++	kis_put32(arg, value);
++	return kis_request(t, portal, KIS_CMD_PCW | ((uint32_t)index << 8) | (1u << 18),
++		arg, sizeof(arg), NULL, 0, 0, &reply_len, &size, &status);
++}
++
++static int kis_read_regs(struct kis_tunnel *t, uint16_t index, uint32_t count, uint32_t *words)
++{
++	uint32_t reply_len, size, status;
++	uint32_t i;
++
++	if (count > KIS_MAX_DATA / 4 || kis_request(t, KIS_PORTAL_RSM,
++		KIS_CMD_PCR | ((uint32_t)index << 8) | (count << 18),
++		NULL, 0, NULL, 0, 4 * count, &reply_len, &size, &status) != 0 ||
++		size != 4 * count || reply_len < 4 * count) {
++		return -1;
++	}
++	for (i = 0; i < count; i++) {
++		words[i] = kis_get32(t->in + KIS_HEADER_SIZE + 4 * i);
++	}
++	return 0;
++}
++
++static int kis_mem(struct kis_tunnel *t, int write, uint64_t address, uint8_t *data, uint32_t len)
++{
++	uint8_t args[12];
++	uint32_t reply_len, size, status;
++
++	if (len > KIS_MAX_DATA) {
++		return -1;
++	}
++	kis_put32(args, (uint32_t)address);
++	kis_put32(args + 4, (uint32_t)(address >> 32));
++	kis_put32(args + 8, len);
++	if (kis_request(t, KIS_PORTAL_RSM,
++		(uint32_t)(write ? KIS_CMD_PAW : KIS_CMD_PAR) | (KIS_ADDRESS_SPACE << 8),
++		args, sizeof(args), write ? data : NULL, write ? len : 0,
++		write ? 0 : len, &reply_len, &size, &status) != 0) {
++		return -1;
++	}
++	if (size != len || (!write && reply_len < len)) {
++		return -1;
++	}
++	if (!write) {
++		memcpy(data, t->in + KIS_HEADER_SIZE, len);
++	}
++	return 0;
++}
++
++static int kis_enable(struct kis_tunnel *t)
++{
++	if (kis_write32(t, KIS_PORTAL_CONFIG, KIS_INDEX_ENABLE_A, KIS_ENABLE_A_VAL) != 0 ||
++	    kis_write32(t, KIS_PORTAL_CONFIG, KIS_INDEX_ENABLE_B, KIS_ENABLE_B_VAL) != 0 ||
++	    kis_write32(t, KIS_PORTAL_RSM, RSM_INDEX_TIMEOUT, RSM_TIMEOUT_VAL) != 0 ||
++	    kis_write32(t, KIS_PORTAL_CONFIG, KIS_INDEX_PORTALS, KIS_PORTALS_VAL) != 0) {
++		return -1;
++	}
++	return 0;
++}
++
++/* ------------------------------------------------------------ RSM channel */
++
++struct kis_look {
++	int have_vhci;
++	unsigned chan;
++	uint32_t cfg;
++	uint64_t h2d, d2h;
++	uint32_t host, dev;
++};
++
++/* Read the doorbells and pick the first type-3 channel. */
++static int kis_look(struct kis_tunnel *t, struct kis_look *lk)
++{
++	uint32_t w[RSM_DOORBELL_COUNT];
++	unsigned c;
++
++	memset(lk, 0, sizeof(*lk));
++	if (kis_read_regs(t, RSM_DOORBELLS, RSM_DOORBELL_COUNT, w) != 0) {
++		return -1;
++	}
++	if (w[0] != RSM_MAGIC || (w[1] >> 16) != 1) {
++		/* bootrom DFU, nothing behind it, or an unknown layout */
++		return 0;
++	}
++	for (c = 0; c < 16; c++) {
++		if ((w[0x10 + c] >> 24) == RSM_TYPE_VHCI) {
++			lk->have_vhci = 1;
++			lk->chan = c;
++			lk->cfg = w[0x10 + c];
++			lk->h2d = w[0x20 + 2 * c] | ((uint64_t)w[0x21 + 2 * c] << 32);
++			lk->d2h = w[0x40 + 2 * c] | ((uint64_t)w[0x41 + 2 * c] << 32);
++			lk->host = w[0x60 + c];
++			lk->dev = w[0x70 + c];
++			break;
++		}
++	}
++	return 0;
++}
++
++/* Adopt the channel the look showed, skipping whatever a previous host left
++ * in the rings. */
++static int rsm_attach(struct kis_tunnel *t, const struct kis_look *lk)
++{
++	uint32_t host_off = (lk->host & 0xFFFFFF) << 2;
++	uint32_t dev_off = (lk->dev & 0xFFFFFF) << 2;
++
++	t->chan = lk->chan;
++	t->h2d_len = 0x800u << (lk->cfg & 0xF);
++	t->d2h_len = 0x800u << ((lk->cfg >> 4) & 0xF);
++	t->h2d = lk->h2d;
++	t->d2h = lk->d2h;
++	if (t->h2d_len == 0 || t->d2h_len == 0 || host_off >= t->h2d_len || dev_off >= t->d2h_len) {
++		return -1;
++	}
++	t->head = host_off;
++	t->tail = dev_off;
++	t->dev_head = dev_off;
++	t->bell = lk->host;
++	t->dev_cons = (lk->dev >> 24) * (t->h2d_len >> 8);
++	t->rx_len = 0;
++	t->checked = kis_now();
++	t->rsm_dead = 0;
++	return 0;
++}
++
++static int rsm_poll(struct kis_tunnel *t)
++{
++	uint32_t w;
++
++	if (kis_read_regs(t, RSM_DOORBELLS + 0x70 + t->chan, 1, &w) != 0) {
++		t->rsm_dead = 1;
++		return -1;
++	}
++	if ((w & 0xFFFFFF) << 2 >= t->d2h_len) {
++		usbmuxd_log(LL_DEBUG, "kis: channel %u reset", t->chan);
++		t->rsm_dead = 1;
++		return -1;
++	}
++	t->dev_head = (w & 0xFFFFFF) << 2;
++	t->dev_cons = (w >> 24) * (t->h2d_len >> 8);
++	return 0;
++}
++
++/* A new boot stage reinitialises the channel, which clears our doorbell. */
++static int rsm_alive(struct kis_tunnel *t)
++{
++	uint32_t w;
++
++	t->checked = kis_now();
++	if (kis_read_regs(t, RSM_DOORBELLS + 0x60 + t->chan, 1, &w) != 0 || w != t->bell) {
++		usbmuxd_log(LL_INFO, "kis: the device left this stage");
++		t->rsm_dead = 1;
++		return 0;
++	}
++	return 1;
++}
++
++static uint32_t rsm_max_payload(struct kis_tunnel *t)
++{
++	uint32_t room = t->h2d_len - (t->h2d_len >> 8);
++	if (room > KIS_MAX_DATA) {
++		room = KIS_MAX_DATA;
++	}
++	return (room - 4) & ~3U;
++}
++
++/* Write raw ring bytes (one or more whole commands), waiting for space, then
++ * ring the doorbell. */
++static int rsm_write(struct kis_tunnel *t, const uint8_t *data, uint32_t len, unsigned timeout_ms)
++{
++	uint64_t start = kis_now();
++	unsigned wait = 1;
++	uint32_t granule, used, off, first, done_so_far;
++	uint8_t bell[4];
++	uint32_t reply_len, size, status;
++
++	if (len == 0) {
++		return 0;
++	}
++	granule = t->h2d_len >> 8;
++	if (len + granule > t->h2d_len) {
++		return -1;
++	}
++	for (;;) {
++		uint32_t before;
++		if (t->rsm_dead) {
++			return -1;
++		}
++		if (kis_now() - t->checked >= RSM_CHECK_MS && !rsm_alive(t)) {
++			return -1;
++		}
++		used = (t->head + t->h2d_len - t->dev_cons) % t->h2d_len;
++		if (used + len + granule <= t->h2d_len) {
++			break;
++		}
++		before = t->dev_cons;
++		if (rsm_poll(t) != 0) {
++			return -1;
++		}
++		if (t->dev_cons != before) {
++			wait = 1;
++			continue;
++		}
++		if (kis_now() - start > timeout_ms) {
++			usbmuxd_log(LL_WARNING, "kis: the device stopped reading its RSM ring");
++			return -1;
++		}
++		usleep(wait * 1000);
++		if (wait < 8) {
++			wait *= 2;
++		}
++	}
++	off = t->head;
++	done_so_far = 0;
++	while (done_so_far < len) {
++		first = t->h2d_len - off;
++		if (first > len - done_so_far) {
++			first = len - done_so_far;
++		}
++		if (first > KIS_MAX_DATA) {
++			first = KIS_MAX_DATA;
++		}
++		if (kis_mem(t, 1, t->h2d + off, (uint8_t *)data + done_so_far, first) != 0) {
++			t->rsm_dead = 1;
++			return -1;
++		}
++		done_so_far += first;
++		off = (off + first) % t->h2d_len;
++	}
++	t->head = (t->head + len) % t->h2d_len;
++	t->bell = (t->head >> 2) | (((t->tail / (t->d2h_len >> 8)) & 0xFF) << 24);
++	kis_put32(bell, t->bell);
++	if (kis_request(t, KIS_PORTAL_RSM,
++		KIS_CMD_PCW | ((uint32_t)(RSM_DOORBELLS + 0x60 + t->chan) << 8) | (1u << 18),
++		bell, 4, NULL, 0, 0, &reply_len, &size, &status) != 0 || size != 4) {
++		t->rsm_dead = 1;
++		return -1;
++	}
++	return 0;
++}
++
++/* Acknowledge consumed device-to-host ring data in the doorbell's high byte. */
++static void rsm_report(struct kis_tunnel *t)
++{
++	uint32_t granule = t->d2h_len >> 8;
++	uint8_t bell[4];
++	uint32_t reply_len, size, status;
++	uint32_t ack;
++
++	if (!granule) {
++		return;
++	}
++	ack = (t->tail / granule) & 0xFF;
++	if ((t->bell >> 24) == ack) {
++		return;
++	}
++	t->bell = (t->head >> 2) | (ack << 24);
++	kis_put32(bell, t->bell);
++	if (kis_request(t, KIS_PORTAL_RSM,
++		KIS_CMD_PCW | ((uint32_t)(RSM_DOORBELLS + 0x60 + t->chan) << 8) | (1u << 18),
++		bell, 4, NULL, 0, 0, &reply_len, &size, &status) != 0 || size != 4) {
++		t->rsm_dead = 1;
++	}
++}
++
++/* ------------------------------------------------------------- vhci engine */
++
++static void vh_msg_put(uint8_t *p, const struct vh_msg *m)
++{
++	p[0] = m->command & 0xFF;
++	p[1] = m->command >> 8;
++	p[2] = m->status & 0xFF;
++	p[3] = m->status >> 8;
++	kis_put32(p + 4, m->p1);
++	kis_put32(p + 8, (uint32_t)m->p2);
++	kis_put32(p + 12, (uint32_t)(m->p2 >> 32));
++}
++
++static void vh_msg_get(const uint8_t *p, struct vh_msg *m)
++{
++	m->command = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
++	m->status = (uint16_t)(p[2] | ((uint16_t)p[3] << 8));
++	m->p1 = kis_get32(p + 4);
++	m->p2 = (uint64_t)kis_get32(p + 8) | ((uint64_t)kis_get32(p + 12) << 32);
++}
++
++static uint64_t vh_endpoint(uint64_t attributes, int packet)
++{
++	return attributes | ((uint64_t)packet << 16) | ((uint64_t)packet << 32);
++}
++
++static int vh_out_reserve(struct kis_tunnel *t, uint32_t need)
++{
++	uint32_t cap;
++	uint8_t *grown;
++
++	if (t->vout_len + need <= t->vout_cap) {
++		return 0;
++	}
++	cap = t->vout_cap ? t->vout_cap : 0x1000;
++	while (cap < t->vout_len + need) {
++		cap *= 2;
++	}
++	if (cap > 0x20000) {
++		return -1;
++	}
++	grown = realloc(t->vout, cap);
++	if (!grown) {
++		return -1;
++	}
++	t->vout = grown;
++	t->vout_cap = cap;
++	return 0;
++}
++
++/* Queue one RSM command for the device. */
++static int vh_out_add(struct kis_tunnel *t, uint8_t stream, const uint8_t *payload, uint32_t len)
++{
++	uint32_t total = 4 + ((len + 3) & ~3U);
++
++	if (vh_out_reserve(t, total) != 0) {
++		return -1;
++	}
++	kis_put32(t->vout + t->vout_len, ((uint32_t)stream << 24) | len);
++	t->vout_len += 4;
++	if (len) {
++		memcpy(t->vout + t->vout_len, payload, len);
++	}
++	t->vout_len += (len + 3) & ~3U;
++	return 0;
++}
++
++static int vh_out_msg(struct kis_tunnel *t, uint8_t stream, uint16_t command, uint16_t status, uint32_t p1, uint64_t p2)
++{
++	uint8_t bytes[16];
++	struct vh_msg m;
++	m.command = command;
++	m.status = status;
++	m.p1 = p1;
++	m.p2 = p2;
++	vh_msg_put(bytes, &m);
++	return vh_out_add(t, stream, bytes, sizeof(bytes));
++}
++
++static int vh_flush(struct kis_tunnel *t, unsigned timeout_ms)
++{
++	uint32_t len = t->vout_len;
++	int r;
++	t->vout_len = 0;
++	if (!len) {
++		return 0;
++	}
++	r = rsm_write(t, t->vout, len, timeout_ms);
++	return r;
++}
++
++static void vh_stash_reply(struct kis_tunnel *t, const struct vh_msg *m)
++{
++	if (t->n_replies == 16) {
++		memmove(&t->replies[0], &t->replies[1], sizeof(t->replies[0]) * 15);
++		t->n_replies = 15;
++	}
++	t->replies[t->n_replies++] = *m;
++}
++
++static void vh_offer_credits(struct kis_tunnel *t)
++{
++	while (t->in_offered < VH_IN_CREDITS) {
++		vh_out_msg(t, VH_TRANSFERS, VH_TRANSFER_REQUEST, 0,
++			t->vh_addr | ((uint32_t)t->in_ep << 8), VH_IN_SIZE);
++		t->in_offered++;
++	}
++}
++
++static void vh_dispatch(struct kis_tunnel *t, uint8_t stream, uint8_t *payload, uint32_t len);
++
++/* Answer a device-initiated controller command, as Apple's host does. */
++static void vh_answer(struct kis_tunnel *t, const struct vh_msg *m)
++{
++	int status = VH_BAD_ARGUMENT;
++	int active;
++	uint8_t endpoint = (m->p1 >> 8) & 0xFF;
++
++	if (m->command == VH_ENDPOINT_REQUEST_STATE && (m->p2 == VH_ACTIVE || m->p2 == VH_PAUSED)) {
++		vh_out_msg(t, VH_COMMANDS, VH_ENDPOINT_SET_STATE, 0, m->p1, m->p2);
++		status = VH_SUCCESS;
++	} else if (m->command == VH_ENDPOINT_SET_STATE && m->p2 == VH_STALLED) {
++		vh_out_msg(t, VH_COMMANDS, VH_ENDPOINT_RESET, 0, m->p1, 0);
++		vh_out_msg(t, VH_COMMANDS, VH_ENDPOINT_SET_STATE, 0, m->p1, VH_ACTIVE);
++		status = VH_SUCCESS;
++	}
++	vh_out_msg(t, VH_EVENTS, m->command | VH_REPLY, (uint16_t)status, m->p1, 0);
++	vh_flush(t, KIS_TIMEOUT_MS);
++	active = (m->command == VH_ENDPOINT_SET_STATE) || (m->p2 == VH_ACTIVE);
++	if (status == VH_SUCCESS) {
++		if (t->in_ep && endpoint == t->in_ep) {
++			t->in_offered = 0;
++			if (active) {
++				vh_offer_credits(t);
++				vh_flush(t, KIS_TIMEOUT_MS);
++			}
++		} else if (t->out_ep && endpoint == t->out_ep) {
++			t->out_room = 0;
++		}
++	}
++}
++
++/* Deliver received bulk IN data to the main thread in usbmuxd-sized pieces. */
++static void vh_rx_deliver(struct kis_tunnel *t, const uint8_t *data, uint32_t len)
++{
++	while (len > 0) {
++		uint32_t piece = len > USB_MRU ? USB_MRU : len;
++		struct rx_entry *e = (struct rx_entry *)malloc(sizeof(*e) + piece);
++		if (!e) {
++			return;
++		}
++		e->next = NULL;
++		e->len = piece;
++		memcpy(e->data, data, piece);
++		mutex_lock(&t->lock);
++		*t->rx_tail = e;
++		t->rx_tail = &e->next;
++		mutex_unlock(&t->lock);
++		data += piece;
++		len -= piece;
++	}
++	kis_kick_eventfd();
++}
++
++static void vh_dispatch(struct kis_tunnel *t, uint8_t stream, uint8_t *payload, uint32_t len)
++{
++	struct vh_msg m;
++
++	if (t->in_ep && stream == (uint8_t)(VH_DATA_IN + (t->in_ep & 0x0F))) {
++		if (t->in_offered > 0) {
++			t->in_offered--;
++		}
++		vh_rx_deliver(t, payload, len);
++		vh_offer_credits(t);
++		return;
++	}
++	if (stream == VH_DATA_IN) {
++		/* EP0 IN data for the control transfer in flight */
++		if (t->ctl_in_len + len > t->ctl_in_cap) {
++			uint32_t cap = t->ctl_in_cap ? t->ctl_in_cap * 2 : 0x100;
++			uint8_t *grown;
++			while (cap < t->ctl_in_len + len) {
++				cap *= 2;
++			}
++			grown = realloc(t->ctl_in, cap);
++			if (!grown) {
++				return;
++			}
++			t->ctl_in = grown;
++			t->ctl_in_cap = cap;
++		}
++		memcpy(t->ctl_in + t->ctl_in_len, payload, len);
++		t->ctl_in_len += len;
++		return;
++	}
++	if ((stream & 0x80) && len >= 16) {
++		vh_msg_get(payload, &m);
++		if (m.command & VH_REPLY) {
++			vh_stash_reply(t, &m);
++			return;
++		}
++		if (stream == VH_COMMANDS) {
++			vh_answer(t, &m);
++		}
++		return;
++	}
++	if (stream == VH_TRANSFERS && len >= 16) {
++		uint8_t endpoint;
++		vh_msg_get(payload, &m);
++		endpoint = (m.p1 >> 8) & 0xFF;
++		if (m.command == VH_PORT_STATUS_CHANGE && m.p1 == VH_PORT) {
++			usbmuxd_log(LL_DEBUG, "kis: the port reported a change");
++			t->port_changed = 1;
++		} else if (m.command == VH_TRANSFER_REQUEST && endpoint == 0) {
++			if (t->ep0_pending) {
++				/* the device offered a buffer for EP0 OUT data */
++				vh_out_add(t, VH_DATA_OUT, t->ep0_pending, t->ep0_pending_len);
++				vh_flush(t, KIS_TIMEOUT_MS);
++				t->ep0_pending = NULL;
++			} else {
++				t->ep0_ready = 1;
++			}
++		} else if (m.command == VH_TRANSFER_REQUEST && t->out_ep && endpoint == t->out_ep) {
++			t->out_room++;
++		} else if (m.command == VH_CONTROL_STATUS) {
++			t->ctl_status = m.status;
++		}
++	}
++}
++
++/* Pump the device-to-host ring and dispatch whole commands.
++ * Returns 0 when at least one command was dispatched, 1 on idle timeout,
++ * -1 when the channel or device is gone. */
++static int rsm_pump(struct kis_tunnel *t, unsigned timeout_ms)
++{
++	uint64_t deadline = kis_now() + timeout_ms;
++	unsigned wait = 1;
++
++	for (;;) {
++		int dispatched = 0;
++		while (t->rx_len >= 4) {
++			uint32_t word = kis_get32(t->rx);
++			uint32_t n = word & 0xFFFFFF;
++			uint32_t total = 4 + ((n + 3) & ~3U);
++			if (total > RSM_RX_BUFFER) {
++				usbmuxd_log(LL_ERROR, "kis: corrupt RSM command");
++				t->rsm_dead = 1;
++				return -1;
++			}
++			if (t->rx_len < total) {
++				break;
++			}
++			vh_dispatch(t, (uint8_t)(word >> 24), t->rx + 4, n);
++			t->rx_len -= total;
++			memmove(t->rx, t->rx + total, t->rx_len);
++			dispatched = 1;
++		}
++		if (dispatched) {
++			return 0;
++		}
++		if (t->tail != t->dev_head) {
++			uint32_t n = (t->dev_head + t->d2h_len - t->tail) % t->d2h_len;
++			if (n > t->d2h_len - t->tail) {
++				n = t->d2h_len - t->tail;
++			}
++			if (n > RSM_RX_BUFFER - t->rx_len) {
++				n = RSM_RX_BUFFER - t->rx_len;
++			}
++			if (n > KIS_MAX_DATA) {
++				n = KIS_MAX_DATA;
++			}
++			if (n == 0) {
++				/* the buffer is full with one partial command: hopeless */
++				usbmuxd_log(LL_ERROR, "kis: RSM receive buffer stuck");
++				t->rsm_dead = 1;
++				return -1;
++			}
++			if (kis_mem(t, 0, t->d2h + t->tail, t->rx + t->rx_len, n) != 0) {
++				t->rsm_dead = 1;
++				return -1;
++			}
++			t->rx_len += n;
++			t->tail = (t->tail + n) % t->d2h_len;
++			continue;
++		}
++		if (rsm_poll(t) != 0) {
++			return -1;
++		}
++		if (t->tail != t->dev_head) {
++			wait = 1;
++			continue;
++		}
++		{
++			uint64_t now = kis_now();
++			if (now >= deadline) {
++				return 1;
++			}
++			if (now - t->checked >= RSM_CHECK_MS && !rsm_alive(t)) {
++				return -1;
++			}
++		}
++		usleep(wait * 1000);
++		if (wait < 8) {
++			wait *= 2;
++		}
++	}
++}
++
++static int vh_call(struct kis_tunnel *t, uint16_t command, uint32_t p1, uint64_t p2, struct vh_msg *reply)
++{
++	uint64_t deadline = kis_now() + VH_COMMAND_TIMEOUT_MS;
++	int i;
++
++	if (vh_out_msg(t, VH_COMMANDS, command, 0, p1, p2) != 0) {
++		return -1;
++	}
++	if (vh_flush(t, KIS_TIMEOUT_MS) != 0) {
++		return -1;
++	}
++	for (;;) {
++		for (i = 0; i < t->n_replies; i++) {
++			if (t->replies[i].command == (uint16_t)(command | VH_REPLY) && t->replies[i].p1 == p1) {
++				struct vh_msg m = t->replies[i];
++				memmove(&t->replies[i], &t->replies[i + 1], sizeof(t->replies[0]) * (t->n_replies - i - 1));
++				t->n_replies--;
++				if (m.status != VH_SUCCESS) {
++					usbmuxd_log(LL_DEBUG, "kis: the controller refused %#x with %u", command, m.status);
++					return -1;
++				}
++				if (reply) {
++					*reply = m;
++				}
++				return 0;
++			}
++		}
++		{
++			uint64_t now = kis_now();
++			if (now >= deadline) {
++				return -1;
++			}
++			if (rsm_pump(t, (unsigned)(deadline - now)) < 0) {
++				return -1;
++			}
++		}
++	}
++}
++
++/* One EP0 exchange on the tunnelled device. Returns the transferred length,
++ * -1 on transport error, -2 on stall. */
++static int vh_control(struct kis_tunnel *t, const uint8_t setup[8], const unsigned char *out_data,
++	uint8_t *in_buf, uint32_t in_cap)
++{
++	int in = (setup[0] & 0x80) != 0;
++	uint16_t w_length = (uint16_t)(setup[6] | (setup[7] << 8));
++	uint64_t deadline;
++	uint32_t got;
++
++	/* wait until the device offers an EP0 buffer */
++	deadline = kis_now() + VH_COMMAND_TIMEOUT_MS;
++	while (!t->ep0_ready) {
++		uint64_t now = kis_now();
++		if (now >= deadline) {
++			return -1;
++		}
++		if (rsm_pump(t, (unsigned)(deadline - now)) != 0) {
++			return -1;
++		}
++	}
++	t->ep0_ready = 0;
++	t->ctl_status = -1;
++	t->ctl_in_len = 0;
++	t->ep0_pending = NULL;
++	t->ep0_pending_len = 0;
++
++	if (vh_out_add(t, VH_DATA_OUT, setup, 8) != 0) {
++		return -1;
++	}
++	if (in) {
++		if (w_length) {
++			vh_out_msg(t, VH_TRANSFERS, VH_TRANSFER_REQUEST, 0, t->vh_addr, w_length);
++		}
++	} else if (w_length) {
++		if (!out_data) {
++			return -1;
++		}
++		t->ep0_pending = out_data;
++		t->ep0_pending_len = w_length;
++	}
++	if (vh_flush(t, KIS_TIMEOUT_MS) != 0) {
++		return -1;
++	}
++
++	deadline = kis_now() + VH_COMMAND_TIMEOUT_MS;
++	while (t->ctl_status < 0) {
++		uint64_t now = kis_now();
++		if (now >= deadline) {
++			return -1;
++		}
++		if (rsm_pump(t, (unsigned)(deadline - now)) != 0) {
++			return -1;
++		}
++	}
++	if (t->ctl_status == VH_STALL) {
++		usbmuxd_log(LL_DEBUG, "kis: EP0 stalled");
++		if (vh_call(t, VH_ENDPOINT_RESET, t->vh_addr, 0, NULL) != 0 ||
++		    vh_call(t, VH_ENDPOINT_SET_STATE, t->vh_addr, VH_ACTIVE, NULL) != 0) {
++			return -1;
++		}
++		return -2;
++	}
++	if (t->ctl_status != VH_SUCCESS) {
++		return -1;
++	}
++	if (in) {
++		got = t->ctl_in_len;
++		if (got > in_cap) {
++			got = in_cap;
++		}
++		if (got && in_buf) {
++			memcpy(in_buf, t->ctl_in, got);
++		}
++		return (int)got;
++	}
++	return w_length;
++}
++
++static int vh_get_descriptor(struct kis_tunnel *t, uint8_t kind, uint8_t index, uint16_t language,
++	uint16_t length, uint8_t *buf)
++{
++	uint8_t setup[8] = { 0x80, 0x06, 0, 0, 0, 0, 0, 0 };
++	/* wValue: high byte is the descriptor type, low byte its index */
++	setup[2] = index;
++	setup[3] = kind;
++	setup[4] = language & 0xFF;
++	setup[5] = language >> 8;
++	setup[6] = length & 0xFF;
++	setup[7] = length >> 8;
++	return vh_control(t, setup, NULL, buf, length);
++}
++
++/* A string descriptor as ASCII, like libusb_get_string_descriptor_ascii. */
++static int vh_string(struct kis_tunnel *t, uint8_t index, char *buffer, int size)
++{
++	uint8_t desc[255];
++	uint16_t langid = 0x0409;
++	int n, i, j = 0;
++
++	if (!index) {
++		return 0;
++	}
++	n = vh_get_descriptor(t, 0x03, 0, 0, sizeof(desc), desc);
++	if (n >= 4) {
++		langid = (uint16_t)(desc[2] | (desc[3] << 8));
++	}
++	n = vh_get_descriptor(t, 0x03, index, langid, sizeof(desc), desc);
++	if (n < 2 || desc[1] != 3) {
++		return -1;
++	}
++	if (desc[0] < n) {
++		n = desc[0];
++	}
++	for (i = 2; i + 1 < n && j < size - 1; i += 2) {
++		buffer[j++] = desc[i + 1] ? '?' : desc[i];
++	}
++	buffer[j] = '\0';
++	return j;
++}
++
++/* Find the mux interface and its bulk endpoints in a configuration. */
++static int vh_find_mux(const uint8_t *config, uint32_t len, uint8_t *if_num,
++	uint8_t *ep_out, uint8_t *ep_in, int *out_pkt, int *in_pkt)
++{
++	uint32_t pos = 0;
++	uint8_t best_if = 0xFF;
++	uint8_t best_out = 0, best_in = 0;
++	int best_out_pkt = 0, best_in_pkt = 0;
++	int have_best = 0;
++
++	while (pos + 2 <= len) {
++		uint8_t dlen = config[pos];
++		uint8_t dtype = config[pos + 1];
++		if (dlen < 2 || pos + dlen > len) {
++			break;
++		}
++		if (dtype == 4 && dlen >= 9) {
++			/* interface descriptor: look for its endpoints right after */
++			uint8_t num = config[pos + 2];
++			uint8_t neps = config[pos + 4];
++			uint8_t cls = config[pos + 5];
++			uint8_t sub = config[pos + 6];
++			uint8_t proto = config[pos + 7];
++			uint8_t found_in = 0, found_out = 0;
++			int found_in_pkt = 0, found_out_pkt = 0;
++			uint32_t q = pos + dlen;
++			uint32_t scanned = 0;
++			while (scanned < neps && q + 2 <= len) {
++				uint8_t elen = config[q];
++				uint8_t etype = config[q + 1];
++				if (elen < 2 || q + elen > len) {
++					break;
++				}
++				if (etype == 5 && elen >= 7) {
++					uint8_t addr = config[q + 2];
++					uint8_t attr = config[q + 3];
++					int maxpkt = config[q + 4] | (config[q + 5] << 8);
++					if ((attr & 0x03) == 2) { /* bulk */
++						if (addr & 0x80) {
++							found_in = addr;
++							found_in_pkt = maxpkt;
++						} else {
++							found_out = addr;
++							found_out_pkt = maxpkt;
++						}
++					}
++					scanned++;
++				}
++				q += elen;
++			}
++			{
++				int strict = (cls == 255 && sub == 254 && proto == 2);
++				int loose = (cls == 255 || sub == 254 || proto == 2);
++				if (neps == 2 && found_in && found_out && (strict || (loose && !have_best))) {
++					best_if = num;
++					best_out = found_out;
++					best_in = found_in;
++					best_out_pkt = found_out_pkt;
++					best_in_pkt = found_in_pkt;
++					have_best = 1;
++					if (strict) {
++						break;
++					}
++				}
++			}
++		}
++		pos += dlen;
++	}
++	if (!have_best) {
++		return -1;
++	}
++	*if_num = best_if;
++	*ep_out = best_out;
++	*ep_in = best_in;
++	*out_pkt = best_out_pkt;
++	*in_pkt = best_in_pkt;
++	return 0;
++}
++
++/* Open the virtual host controller and the restore device behind it. */
++static int vhci_open(struct kis_tunnel *t, const struct kis_look *lk)
++{
++	struct vh_msg created;
++	uint8_t desc[18];
++	uint8_t cfg[512];
++	uint32_t cfg_total;
++	uint8_t if_num, ep_out, ep_in, config_value;
++	int out_pkt, in_pkt;
++	uint8_t set_cfg[8] = { 0x00, 0x09, 0, 0, 0, 0, 0, 0 };
++	int n;
++	uint16_t vid, pid;
++	uint64_t deadline;
++
++	if (rsm_attach(t, lk) != 0) {
++		return -1;
++	}
++	if (vh_call(t, VH_CONTROLLER_ENABLE, 0x7100 | 1, 0, NULL) != 0 ||
++	    vh_call(t, VH_CONTROLLER_TOKEN, 0, 0, NULL) != 0 ||
++	    vh_call(t, VH_CONTROLLER_START, 0, 0, NULL) != 0 ||
++	    vh_call(t, VH_PORT_POWER_ON, VH_PORT, 0, NULL) != 0) {
++		return -1;
++	}
++	/* wait for the device to show up on the port (the ramdisk has to boot) */
++	deadline = kis_now() + VH_PORT_CONNECT_TIMEOUT_MS;
++	for (;;) {
++		struct vh_msg status;
++		if (t->port_changed) {
++			t->port_changed = 0;
++			break;
++		}
++		if (vh_call(t, VH_PORT_STATUS, VH_PORT, 0, &status) != 0) {
++			return -1;
++		}
++		if (status.p2 & VH_PORT_CHANGE) {
++			break;
++		}
++		{
++			uint64_t now = kis_now();
++			if (now >= deadline) {
++				usbmuxd_log(LL_INFO, "kis: no device came up behind the tunnel");
++				return -1;
++			}
++		}
++		usleep(50000);
++	}
++	if (vh_call(t, VH_PORT_STATUS, VH_PORT, VH_PORT_CHANGE, NULL) != 0 ||
++	    vh_call(t, VH_PORT_RESET, VH_PORT, 0, NULL) != 0 ||
++	    vh_call(t, VH_DEVICE_CREATE, VH_PORT, 0, &created) != 0) {
++		return -1;
++	}
++	t->vh_addr = created.p2 & 0xFF;
++	if (!t->vh_addr) {
++		return -1;
++	}
++	usbmuxd_log(LL_INFO, "kis: tunnelled device at virtual address %u", t->vh_addr);
++	if (vh_call(t, VH_ENDPOINT_CREATE, t->vh_addr, vh_endpoint(0, 64), NULL) != 0) {
++		return -1;
++	}
++
++	n = vh_get_descriptor(t, 0x01, 0, 0, sizeof(desc), desc);
++	if (n != (int)sizeof(desc) || desc[1] != 1) {
++		usbmuxd_log(LL_NOTICE, "kis: no device descriptor behind the tunnel");
++		return -1;
++	}
++	vid = (uint16_t)(desc[8] | (desc[9] << 8));
++	pid = (uint16_t)(desc[10] | (desc[11] << 8));
++	if (vid != VID_APPLE || pid != PID_APPLE_RESTORE) {
++		usbmuxd_log(LL_INFO, "kis: %04x:%04x behind the tunnel is not a restore device", vid, pid);
++		return -1;
++	}
++	t->pid = pid;
++	if (vh_string(t, desc[16], t->serial, sizeof(t->serial)) <= 0) {
++		usbmuxd_log(LL_NOTICE, "kis: could not read the tunnelled device's serial");
++		return -1;
++	}
++	usbmuxd_log(LL_INFO, "kis: tunnelled %04x:%04x serial %s", vid, pid, t->serial);
++
++	n = vh_get_descriptor(t, 0x02, 0, 0, 9, cfg);
++	if (n != 9 || cfg[1] != 2) {
++		return -1;
++	}
++	cfg_total = (uint32_t)((uint16_t)(cfg[2] | (cfg[3] << 8)));
++	if (cfg_total < 9 || cfg_total > sizeof(cfg)) {
++		return -1;
++	}
++	n = vh_get_descriptor(t, 0x02, 0, 0, (uint16_t)cfg_total, cfg);
++	if (n != (int)cfg_total) {
++		return -1;
++	}
++	if (vh_find_mux(cfg, cfg_total, &if_num, &ep_out, &ep_in, &out_pkt, &in_pkt) != 0) {
++		usbmuxd_log(LL_NOTICE, "kis: no mux interface behind the tunnel");
++		return -1;
++	}
++	(void)if_num; /* the tunnelled device has a single configuration */
++	config_value = cfg[5];
++	if (!config_value) {
++		config_value = 1;
++	}
++	set_cfg[2] = config_value;
++	if (vh_control(t, set_cfg, NULL, NULL, 0) < 0) {
++		return -1;
++	}
++	t->in_ep = ep_in;
++	t->out_ep = ep_out;
++	t->in_maxpkt = in_pkt ? in_pkt : 512;
++	t->out_maxpkt = out_pkt ? out_pkt : 512;
++	t->in_offered = 0;
++	t->out_room = 0;
++	if (vh_call(t, VH_ENDPOINT_CREATE, t->vh_addr | ((uint32_t)ep_in << 8),
++		vh_endpoint(VH_ENDPOINT_BULK | VH_BULK_OUTSTANDING, t->in_maxpkt), NULL) != 0 ||
++	    vh_call(t, VH_ENDPOINT_CREATE, t->vh_addr | ((uint32_t)ep_out << 8),
++		vh_endpoint(VH_ENDPOINT_BULK | VH_BULK_OUTSTANDING, t->out_maxpkt), NULL) != 0) {
++		return -1;
++	}
++	vh_offer_credits(t);
++	if (vh_flush(t, KIS_TIMEOUT_MS) != 0) {
++		return -1;
++	}
++	/* the device grants OUT room as soon as the endpoint exists */
++	deadline = kis_now() + VH_OUT_ROOM_TIMEOUT_MS;
++	while (!t->out_room) {
++		uint64_t now = kis_now();
++		int r;
++		if (now >= deadline) {
++			break; /* the service loop keeps waiting */
++		}
++		r = rsm_pump(t, (unsigned)(deadline - now));
++		if (r < 0) {
++			return -1;
++		}
++	}
++	return 0;
++}
++
++static void vhci_close(struct kis_tunnel *t)
++{
++	if (!t->vh_addr || t->rsm_dead) {
++		return;
++	}
++	vh_call(t, VH_CONTROLLER_DISABLE, 0, 0, NULL);
++}
++
++/* ------------------------------------------------------------ tunnel worker */
++
++static int tx_send_one(struct kis_tunnel *t, struct tx_entry *e)
++{
++	const unsigned char *p = e->buf;
++	uint32_t left = e->len;
++	uint32_t chunk = rsm_max_payload(t);
++	uint8_t stream = (uint8_t)(VH_DATA_OUT + (t->out_ep & 0x0F));
++
++	if (!chunk) {
++		return -1;
++	}
++	while (left > 0) {
++		uint32_t n = left < chunk ? left : chunk;
++		if (vh_out_add(t, stream, p, n) != 0) {
++			return -1;
++		}
++		if (vh_flush(t, KIS_TIMEOUT_MS) != 0) {
++			return -1;
++		}
++		p += n;
++		left -= n;
++	}
++	/* keep USB's packet rule: a transfer ends at a short packet */
++	if (e->len && e->len % (uint32_t)t->out_maxpkt == 0) {
++		if (vh_out_add(t, stream, NULL, 0) != 0) {
++			return -1;
++		}
++		if (vh_flush(t, KIS_TIMEOUT_MS) != 0) {
++			return -1;
++		}
++	}
++	t->out_room--;
++	return 0;
++}
++
++/* The current stage is over: retire the virtual device. The worker stays
++ * alive and goes back to watching for the next stage. */
++static void tunnel_unregister(struct kis_tunnel *t)
++{
++	mutex_lock(&t->lock);
++	t->draining = 1;
++	t->abort_attach = 1;
++	if (t->state == TUN_RUNNING && t->usbdev) {
++		usb_tunnel_dev_mark_dead(t->usbdev);
++		kis_kick_eventfd();
++	}
++	mutex_unlock(&t->lock);
++	cond_signal(&t->cond);
++}
++
++/* Register the virtual device: hand it to the main thread, which owns
++ * usbmuxd's device list, and wait for it to attach. */
++static int tunnel_register(struct kis_tunnel *t)
++{
++	struct usb_device *dev;
++	uint64_t deadline;
++
++	/* the previous stage's device must be reaped before a new one goes in */
++	mutex_lock(&t->lock);
++	deadline = kis_now() + 10000;
++	while (t->usbdev && !t->dead) {
++		uint64_t now = kis_now();
++		if (now >= deadline) {
++			mutex_unlock(&t->lock);
++			usbmuxd_log(LL_WARNING, "kis: the previous device is still registered");
++			return -1;
++		}
++		cond_wait_timeout(&t->cond, &t->lock, (unsigned)(deadline - now));
++	}
++	if (t->dead) {
++		mutex_unlock(&t->lock);
++		return -1;
++	}
++	/* drop anything still queued for the previous stage's device */
++	while (t->tx_head) {
++		struct tx_entry *e = t->tx_head;
++		t->tx_head = e->next;
++		free(e->buf);
++		free(e);
++	}
++	t->tx_tail = &t->tx_head;
++	while (t->rx_head) {
++		struct rx_entry *e = t->rx_head;
++		t->rx_head = e->next;
++		free(e);
++	}
++	t->rx_tail = &t->rx_head;
++	mutex_unlock(&t->lock);
++
++	dev = usb_tunnel_dev_alloc(t, t->bus, t->serial, t->pid,
++		(uint8_t)t->in_ep, (uint8_t)t->out_ep, t->out_maxpkt);
++	if (!dev) {
++		return -1;
++	}
++	mutex_lock(&t->lock);
++	t->usbdev = dev;
++	t->state = TUN_ATTACHING;
++	t->abort_attach = 0;
++	t->draining = 0;
++	mutex_unlock(&t->lock);
++	kis_kick_eventfd();
++
++	mutex_lock(&t->lock);
++	while (t->state == TUN_ATTACHING && !t->dead) {
++		cond_wait_timeout(&t->cond, &t->lock, 100);
++	}
++	{
++		int ok = (t->state == TUN_RUNNING);
++		mutex_unlock(&t->lock);
++		if (!ok) {
++			usbmuxd_log(LL_WARNING, "kis: could not register the tunnelled device");
++			return -1;
++		}
++	}
++	usbmuxd_log(LL_NOTICE, "kis: serving restore device %s through the tunnel", t->serial);
++	return 0;
++}
++
++static void tunnel_serve(struct kis_tunnel *t)
++{
++	while (!t->dead && !t->rsm_dead && !t->port_changed) {
++		struct tx_entry *e = NULL;
++		int idle;
++
++		mutex_lock(&t->lock);
++		if (t->tx_head && t->out_room > 0) {
++			e = t->tx_head;
++			t->tx_head = e->next;
++			if (!t->tx_head) {
++				t->tx_tail = &t->tx_head;
++			}
++		}
++		idle = (t->tx_head == NULL);
++		mutex_unlock(&t->lock);
++
++		if (e) {
++			if (tx_send_one(t, e) != 0) {
++				free(e->buf);
++				free(e);
++				break;
++			}
++			free(e->buf);
++			free(e);
++			continue;
++		}
++
++		{
++			int r = rsm_pump(t, idle ? 8 : 2);
++			if (r < 0) {
++				break;
++			}
++			rsm_report(t);
++			if (kis_now() - t->checked >= RSM_CHECK_MS && !rsm_alive(t)) {
++				break;
++			}
++			if (idle && r == 1) {
++				mutex_lock(&t->lock);
++				if (!t->tx_head && !t->dead) {
++					cond_wait_timeout(&t->cond, &t->lock, 8);
++				}
++				mutex_unlock(&t->lock);
++			}
++		}
++	}
++}
++
++static int kis_claim(struct kis_tunnel *t)
++{
++	libusb_device **list = NULL;
++	libusb_device_handle *handle = NULL;
++	int count = libusb_get_device_list(NULL, &list);
++	int i, packet = 512;
++
++	for (i = 0; i < count; i++) {
++		if (libusb_get_bus_number(list[i]) == t->bus &&
++		    libusb_get_device_address(list[i]) == t->address) {
++			struct libusb_device_descriptor dd;
++			if (libusb_get_device_descriptor(list[i], &dd) == 0 && dd.idProduct == PID_APPLE_KIS) {
++				int mp = libusb_get_max_packet_size(list[i], 0x01);
++				if (mp > 0) {
++					packet = mp;
++				}
++				if (libusb_open(list[i], &handle) != 0) {
++					handle = NULL;
++				}
++			}
++			break;
++		}
++	}
++	if (count >= 0) {
++		libusb_free_device_list(list, 1);
++	}
++	if (!handle) {
++		return -1;
++	}
++	{
++		int config = 0;
++		libusb_get_configuration(handle, &config);
++		if (config != 1) {
++			libusb_set_configuration(handle, 1);
++		}
++	}
++	if (libusb_claim_interface(handle, 0) != 0) {
++		usbmuxd_log(LL_DEBUG, "kis: %u-%u is held by someone else", t->bus, t->address);
++		libusb_close(handle);
++		return -1;
++	}
++	t->handle = handle;
++	t->packet = (uint16_t)packet;
++	t->seq = 0;
++	t->rsm_dead = 0;
++	return 0;
++}
++
++static void kis_release(struct kis_tunnel *t)
++{
++	if (t->handle) {
++		libusb_release_interface(t->handle, 0);
++		libusb_close(t->handle);
++		t->handle = NULL;
++	}
++}
++
++static void *tunnel_worker(void *data)
++{
++	struct kis_tunnel *t = (struct kis_tunnel *)data;
++	int backoff_ms = 500;
++
++	usbmuxd_log(LL_INFO, "kis: watching Debug USB device %u-%u for an RSM tunnel", t->bus, t->address);
++	while (!t->dead) {
++		struct kis_look lk;
++
++		if (kis_claim(t) != 0) {
++			mutex_lock(&t->lock);
++			if (!t->dead) {
++				cond_wait_timeout(&t->cond, &t->lock, 500);
++			}
++			mutex_unlock(&t->lock);
++			continue;
++		}
++		if (kis_enable(t) != 0 || kis_look(t, &lk) != 0) {
++			kis_release(t);
++			mutex_lock(&t->lock);
++			if (!t->dead) {
++				cond_wait_timeout(&t->cond, &t->lock, 500);
++			}
++			mutex_unlock(&t->lock);
++			continue;
++		}
++		if (!lk.have_vhci) {
++			/* DFU or an iBoot recovery stage: libirecovery's business */
++			kis_release(t);
++			mutex_lock(&t->lock);
++			if (!t->dead) {
++				cond_wait_timeout(&t->cond, &t->lock, 1000);
++			}
++			mutex_unlock(&t->lock);
++			continue;
++		}
++		usbmuxd_log(LL_NOTICE, "kis: RSM type-3 channel %u behind %u-%u", lk.chan, t->bus, t->address);
++		t->vh_addr = 0;
++		t->in_ep = t->out_ep = 0;
++		t->in_offered = t->out_room = 0;
++		t->ep0_ready = 0;
++		t->ctl_status = -1;
++		t->ctl_in_len = 0;
++		t->ep0_pending = NULL;
++		t->port_changed = 0;
++		t->n_replies = 0;
++		t->vout_len = 0;
++		t->serial[0] = '\0';
++		t->pid = 0;
++		if (vhci_open(t, &lk) == 0) {
++			if (tunnel_register(t) == 0) {
++				tunnel_serve(t);
++				tunnel_unregister(t);
++			}
++			backoff_ms = 500;
++		} else {
++			/* a device that isn't ours (a running Mac's NCM, say):
++			 * don't hammer it */
++			backoff_ms = 30000;
++		}
++		vhci_close(t);
++		kis_release(t);
++		mutex_lock(&t->lock);
++		if (!t->dead) {
++			cond_wait_timeout(&t->cond, &t->lock, backoff_ms);
++		}
++		mutex_unlock(&t->lock);
++	}
++	/* drop leftovers; nothing queues any more once dead is set */
++	mutex_lock(&t->lock);
++	while (t->tx_head) {
++		struct tx_entry *e = t->tx_head;
++		t->tx_head = e->next;
++		free(e->buf);
++		free(e);
++	}
++	while (t->rx_head) {
++		struct rx_entry *e = t->rx_head;
++		t->rx_head = e->next;
++		free(e);
++	}
++	t->tx_tail = &t->tx_head;
++	t->rx_tail = &t->rx_head;
++	mutex_unlock(&t->lock);
++	usbmuxd_log(LL_INFO, "kis: stopped watching Debug USB device %u-%u", t->bus, t->address);
++	tun_unref(t);
++	return NULL;
++}
++
++/* ------------------------------------------------- main-thread entry points */
++
++void usb_kis_init(void)
++{
++	mutex_init(&g_kis_lock);
++	memset(g_tunnels, 0, sizeof(g_tunnels));
++	g_kis_eventfd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
++	if (g_kis_eventfd < 0) {
++		usbmuxd_log(LL_WARNING, "kis: eventfd failed: %s; RSM tunnel disabled", strerror(errno));
++	}
++	g_kis_inited = 1;
++}
++
++void usb_kis_shutdown(void)
++{
++	int i;
++
++	if (!g_kis_inited) {
++		return;
++	}
++	mutex_lock(&g_kis_lock);
++	for (i = 0; i < KIS_MAX_TUNNELS; i++) {
++		struct kis_tunnel *t = g_tunnels[i];
++		if (t) {
++			g_tunnels[i] = NULL;
++			mutex_lock(&t->lock);
++			t->dead = 1;
++			t->abort_attach = 1;
++			if (t->state == TUN_RUNNING && t->usbdev) {
++				usb_tunnel_dev_mark_dead(t->usbdev);
++			}
++			mutex_unlock(&t->lock);
++			cond_signal(&t->cond);
++			t->refs--; /* the module's reference */
++		}
++	}
++	mutex_unlock(&g_kis_lock);
++	/* the eventfd stays open: workers may still write to it briefly */
++}
++
++void usb_kis_seen(uint8_t bus, uint8_t address)
++{
++	int i;
++	struct kis_tunnel *t;
++
++	if (!g_kis_inited) {
++		return;
++	}
++	mutex_lock(&g_kis_lock);
++	for (i = 0; i < KIS_MAX_TUNNELS; i++) {
++		if (g_tunnels[i] && g_tunnels[i]->bus == bus && g_tunnels[i]->address == address) {
++			mutex_unlock(&g_kis_lock);
++			return;
++		}
++	}
++	for (i = 0; i < KIS_MAX_TUNNELS; i++) {
++		if (!g_tunnels[i]) {
++			break;
++		}
++	}
++	if (i == KIS_MAX_TUNNELS) {
++		mutex_unlock(&g_kis_lock);
++		return;
++	}
++	t = (struct kis_tunnel *)calloc(1, sizeof(*t));
++	if (!t) {
++		mutex_unlock(&g_kis_lock);
++		return;
++	}
++	t->refs = 2; /* one for the module, one for the worker */
++	t->bus = bus;
++	t->address = address;
++	t->state = TUN_DETACHED;
++	t->packet = 512;
++	mutex_init(&t->lock);
++	cond_init(&t->cond);
++	t->tx_head = NULL;
++	t->tx_tail = &t->tx_head;
++	t->rx_head = NULL;
++	t->rx_tail = &t->rx_head;
++	t->out = (uint8_t *)malloc(KIS_LINK_BUFFER);
++	t->in = (uint8_t *)malloc(KIS_LINK_BUFFER);
++	t->rx = (uint8_t *)malloc(RSM_RX_BUFFER);
++	if (!t->out || !t->in || !t->rx) {
++		cond_destroy(&t->cond);
++		mutex_destroy(&t->lock);
++		free(t->out);
++		free(t->in);
++		free(t->rx);
++		free(t);
++		mutex_unlock(&g_kis_lock);
++		return;
++	}
++	g_tunnels[i] = t;
++	mutex_unlock(&g_kis_lock);
++
++	{
++		THREAD_T th;
++		if (thread_new(&th, tunnel_worker, t) != 0) {
++			usbmuxd_log(LL_ERROR, "kis: could not start the tunnel worker");
++			mutex_lock(&g_kis_lock);
++			if (g_tunnels[i] == t) {
++				g_tunnels[i] = NULL;
++				t->refs -= 2;
++			}
++			mutex_unlock(&g_kis_lock);
++			if (t->refs <= 0) {
++				cond_destroy(&t->cond);
++				mutex_destroy(&t->lock);
++				free(t->out);
++				free(t->in);
++				free(t->rx);
++				free(t);
++			}
++			return;
++		}
++		thread_detach(th);
++	}
++}
++
++void usb_kis_gone(uint8_t bus, uint8_t address)
++{
++	int i;
++
++	if (!g_kis_inited) {
++		return;
++	}
++	mutex_lock(&g_kis_lock);
++	for (i = 0; i < KIS_MAX_TUNNELS; i++) {
++		struct kis_tunnel *t = g_tunnels[i];
++		if (t && t->bus == bus && t->address == address) {
++			g_tunnels[i] = NULL;
++			mutex_lock(&t->lock);
++			t->dead = 1;
++			t->abort_attach = 1;
++			mutex_unlock(&t->lock);
++			cond_signal(&t->cond);
++			t->refs--; /* the module's reference */
++			break;
++		}
++	}
++	mutex_unlock(&g_kis_lock);
++}
++
++void usb_kis_get_fds(struct fdlist *list)
++{
++	if (g_kis_inited && g_kis_eventfd >= 0) {
++		fdlist_add(list, FD_USB, g_kis_eventfd, POLLIN);
++	}
++}
++
++/* Drain what the workers queued: attach new virtual devices and deliver
++ * received mux frames. Runs on usbmuxd's main thread. */
++void usb_kis_dispatch(void)
++{
++	int i;
++
++	if (!g_kis_inited) {
++		return;
++	}
++	if (g_kis_eventfd >= 0) {
++		uint64_t v;
++		while (read(g_kis_eventfd, &v, sizeof(v)) == (ssize_t)sizeof(v)) {
++		}
++	}
++	mutex_lock(&g_kis_lock);
++	{
++		struct kis_tunnel *ts[KIS_MAX_TUNNELS];
++		int n = 0;
++		for (i = 0; i < KIS_MAX_TUNNELS; i++) {
++			if (g_tunnels[i]) {
++				g_tunnels[i]->refs++;
++				ts[n++] = g_tunnels[i];
++			}
++		}
++		mutex_unlock(&g_kis_lock);
++
++		for (i = 0; i < n; i++) {
++			struct kis_tunnel *t = ts[i];
++			struct usb_device *reg = NULL;
++
++			mutex_lock(&t->lock);
++			if (t->state == TUN_ATTACHING && t->usbdev) {
++				if (t->abort_attach) {
++					struct usb_device *orphan = t->usbdev;
++					t->usbdev = NULL;
++					t->state = TUN_DETACHED;
++					mutex_unlock(&t->lock);
++					cond_signal(&t->cond);
++					free(orphan);
++					tun_unref(t); /* the device's reference */
++					tun_unref(t); /* our snapshot reference */
++					continue;
++				}
++				reg = t->usbdev;
++			}
++			mutex_unlock(&t->lock);
++
++			if (reg) {
++				if (usb_tunnel_dev_attach(reg) == 0) {
++					mutex_lock(&t->lock);
++					if (t->state == TUN_ATTACHING) {
++						t->state = TUN_RUNNING;
++					}
++					mutex_unlock(&t->lock);
++				} else {
++					usbmuxd_log(LL_ERROR, "kis: registering the tunnelled device failed");
++					mutex_lock(&t->lock);
++					if (t->state == TUN_ATTACHING) {
++						struct usb_device *orphan = t->usbdev;
++						t->usbdev = NULL;
++						t->state = TUN_DETACHED;
++						t->draining = 1;
++						free(orphan);
++						mutex_unlock(&t->lock);
++						tun_unref(t); /* the device's reference */
++					} else {
++						mutex_unlock(&t->lock);
++					}
++				}
++				cond_signal(&t->cond);
++			}
++
++			/* received data */
++			{
++				struct rx_entry *rx;
++				struct usb_device *dev;
++				int alive;
++				mutex_lock(&t->lock);
++				rx = t->rx_head;
++				t->rx_head = NULL;
++				t->rx_tail = &t->rx_head;
++				dev = t->usbdev;
++				alive = dev && t->state == TUN_RUNNING && !t->dead && !t->draining;
++				mutex_unlock(&t->lock);
++				while (rx) {
++					struct rx_entry *next = rx->next;
++					if (alive) {
++						device_data_input(dev, rx->data, rx->len);
++					}
++					free(rx);
++					rx = next;
++				}
++			}
++			tun_unref(t); /* our snapshot reference */
++		}
++	}
++}
++
++int usb_kis_send(struct kis_tunnel *t, unsigned char *buf, int length)
++{
++	struct tx_entry *e;
++
++	if (!t || length <= 0) {
++		return -1;
++	}
++	e = (struct tx_entry *)malloc(sizeof(*e));
++	if (!e) {
++		return -1;
++	}
++	e->next = NULL;
++	e->buf = buf;
++	e->len = (uint32_t)length;
++	mutex_lock(&t->lock);
++	if (t->dead || t->draining || t->state == TUN_DETACHED) {
++		mutex_unlock(&t->lock);
++		free(e);
++		return -1;
++	}
++	*t->tx_tail = e;
++	t->tx_tail = &e->next;
++	cond_signal(&t->cond);
++	mutex_unlock(&t->lock);
++	return 0; /* the buffer is ours now */
++}
++
++void usb_kis_detach(struct kis_tunnel *t, struct usb_device *dev)
++{
++	if (!t) {
++		return;
++	}
++	mutex_lock(&t->lock);
++	if (t->usbdev == dev) {
++		t->usbdev = NULL;
++		t->state = TUN_DETACHED;
++	}
++	mutex_unlock(&t->lock);
++	cond_signal(&t->cond);
++	tun_unref(t); /* the virtual device's reference */
++}

@@ -204,6 +204,20 @@ if ! grep -q "DFU_ANDROID" main.c; then
     || { echo "Couldn't patch usbmuxd/src/main.c" >&2; exit 1; }
 fi
 
+# 2026 款 Mac（A18 Pro，如 Mac17,5 "Neo"）在 USB2 链路上把恢复模式设备 05ac:12ac 藏在
+# KIS/Debug USB（05ac:1881）的 RSM type-3 通道后面，总线上永远不枚举。此补丁为内置
+# usbmuxd 加上该隧道（新增 src/usb_kis.c）：发现 1881 → 探测 type-3 通道 → 打开虚拟主机
+# 控制器 → 把通道后面的 12ac 当作普通 usbmuxd 设备服务（idevicerestore 经 libusbmuxd
+# 无感使用）；阶段切换后自动重新发现。KIS/RSM 移植自 libirecovery（LGPL-2.1），通道协议
+# 参照 hydazz/iasis（Apache-2.0），隧道内 12ac 的 mux 帧上限压到 32 KiB（Neo 固件对
+# 48 KiB 帧报 read overrun，同 restorekit 对 AppleKIS 的发现）。libirecovery 在 DFU/
+# recovery 阶段持有 1881 的 interface claim，本线程只在门铃显示 type-3 时才接管。
+apply_patch "$SRC/usbmuxd" "$HERE/patches/usbmuxd-kis-tunnel.patch"
+grep -q "usb_kis_dispatch" "$SRC/usbmuxd/src/usb.c" \
+  || { echo "Couldn't patch usbmuxd/src/usb.c" >&2; exit 1; }
+[[ -f "$SRC/usbmuxd/src/usb_kis.c" ]] \
+  || { echo "usbmuxd/src/usb_kis.c is missing" >&2; exit 1; }
+
 # idevicerestore: on Android every time the Mac re-enumerates the user may have to accept a
 # USB permission prompt, so the reconnect timeouts (10–60 s) are raised to 3 minutes.
 apply_patch "$SRC/idevicerestore" "$HERE/patches/idevicerestore-android-timeouts.patch"
