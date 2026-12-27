@@ -212,6 +212,15 @@ docs/                          截图
   现在改为比较 **PID**（`f014 → 1881 → 1281`），且只有真正处于已连接状态时才补发断开事件。
 - versionName `1.0.5`，versionCode `6`。
 
+### 1.0.6
+
+- **iBSS 阶段的诊断增强**（定位 A18 Pro 机型"iBSS 上传后 2 分钟才掉线、从未进入恢复模式"）：
+  - Port DFU 成功后读取并记录真实 AP 的 `cpid` / `bdid`（`AP in DFU mode: cpid …, bdid …`），
+    可与下面的 build identity 对照；两者不一致时设备会拒绝启动 iBSS；
+  - 记录所选 build identity 的 `ApBoardID` / `ApChipID` / `ApSecurityDomain`；
+  - USB 连接/断开事件从 DEBUG 提升为 INFO，日志中可直接看到设备每次以什么模式、哪个 ECID 出现。
+- versionName `1.0.6`，versionCode `7`。
+
 ## 从源码构建
 
 环境要求：JDK 17+，Android SDK（NDK r30、platform 36），以及

@@ -102,9 +102,18 @@ index b7f61e0..f35b5db 100644
  		mutex_unlock(&client->device_event_mutex);
  		if (!(client->flags & FLAG_QUIT)) {
 diff --git a/src/idevicerestore.c b/src/idevicerestore.c
-index 825e24c..0d00679 100644
+index 825e24c..6fde942 100644
 --- a/src/idevicerestore.c
 +++ b/src/idevicerestore.c
+@@ -299,7 +299,7 @@ static void idevice_event_cb(const idevice_event_t *event, void *userdata)
+ 		if (client->udid && !strcmp(event->udid, client->udid)) {
+ 			mutex_lock(&client->device_event_mutex);
+ 			client->mode = MODE_UNKNOWN;
+-			logger(LL_DEBUG, "%s: device %016" PRIx64 " (udid: %s) disconnected\n", __func__, client->ecid, client->udid);
++			logger(LL_INFO, "%s: device %016" PRIx64 " (udid: %s) disconnected\n", __func__, client->ecid, client->udid);
+ 			client->ignore_device_add_events = 0;
+ 			cond_signal(&client->device_event_cond);
+ 			mutex_unlock(&client->device_event_mutex);
 @@ -311,6 +311,17 @@ static void irecv_event_cb(const irecv_device_event_t* event, void *userdata)
  {
  	struct idevicerestore_client_t *client = (struct idevicerestore_client_t*)userdata;
@@ -123,6 +132,24 @@ index 825e24c..0d00679 100644
  		if (!client->udid && !client->ecid) {
  			client->ecid = event->device_info->ecid;
  		}
+@@ -335,7 +346,7 @@ static void irecv_event_cb(const irecv_device_event_t* event, void *userdata)
+ 				default:
+ 					client->mode = MODE_UNKNOWN;
+ 			}
+-			logger(LL_DEBUG, "%s: device %016" PRIx64 " (udid: %s) connected in %s mode\n", __func__, client->ecid, (client->udid) ? client->udid : "N/A", client->mode->string);
++			logger(LL_INFO, "%s: device %016" PRIx64 " (udid: %s) connected in %s mode\n", __func__, client->ecid, (client->udid) ? client->udid : "N/A", client->mode->string);
+ 			if (!client->device) {
+ 				client->device = get_irecv_device(client);
+ 			}
+@@ -346,7 +357,7 @@ static void irecv_event_cb(const irecv_device_event_t* event, void *userdata)
+ 		if (client->ecid && event->device_info->ecid == client->ecid) {
+ 			mutex_lock(&client->device_event_mutex);
+ 			client->mode = MODE_UNKNOWN;
+-			logger(LL_DEBUG, "%s: device %016" PRIx64 " (udid: %s) disconnected\n", __func__, client->ecid, (client->udid) ? client->udid : "N/A");
++			logger(LL_INFO, "%s: device %016" PRIx64 " (udid: %s) disconnected\n", __func__, client->ecid, (client->udid) ? client->udid : "N/A");
+ 			if (event->mode == IRECV_K_PORT_DFU_MODE) {
+ 				// We have to reset the ECID here if a port DFU device disconnects,
+ 				// because when the device reconnects in a different mode, it will
 @@ -807,6 +818,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  			logger(LL_ERROR, "bdid 0x%x doesn't match USBPortController1,BoardID in build identity (0x%x)\n", pdfu_bdid, b_pdfu_bdid);
  			return -1;
@@ -161,15 +188,37 @@ index 825e24c..0d00679 100644
  		if (client->mode != MODE_DFU || (client->flags & FLAG_QUIT)) {
  			mutex_unlock(&client->device_event_mutex);
  			if (!(client->flags & FLAG_QUIT)) {
-@@ -907,6 +924,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+@@ -907,7 +924,18 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  			}
  			return -2;
  		}
 +		logger(LL_INFO, "Device is back in %s mode, ECID %016" PRIx64 "\n", client->mode->string, client->ecid);
  		mutex_unlock(&client->device_event_mutex);
++		/* DFU_ANDROID: 记录真实 AP 的 cpid/bdid，用来和 IPSW 的 build identity 对照。
++		 * Port DFU 阶段读到的 bdid 属于 USB 端口控制器，两者不一致时 iBSS 会被拒绝。 */
++		{
++			unsigned int ap_bdid = 0, ap_cpid = 0;
++			if (dfu_get_bdid(client, &ap_bdid) == 0 && dfu_get_cpid(client, &ap_cpid) == 0) {
++				logger(LL_INFO, "AP in DFU mode: cpid 0x%04x, bdid 0x%x\n", ap_cpid, ap_bdid);
++			} else {
++				logger(LL_ERROR, "Unable to read cpid/bdid from the device in DFU mode\n");
++			}
++		}
  
  		if (client->flags & FLAG_NOACTION) {
-@@ -1522,7 +1540,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+ 			logger(LL_INFO, "Port DFU restore successful.\n");
+@@ -1110,6 +1138,10 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+ 
+ 	/* print information about current build identity */
+ 	build_identity_print_information(build_identity);
++	logger(LL_INFO, "Build identity: ApBoardID 0x%x, ApChipID 0x%04x, ApSecurityDomain 0x%x\n",
++		(unsigned int)plist_dict_get_uint(build_identity, "ApBoardID"),
++		(unsigned int)plist_dict_get_uint(build_identity, "ApChipID"),
++		(unsigned int)plist_dict_get_uint(build_identity, "ApSecurityDomain"));
+ 
+ 	if (client->macos_variant) {
+ 		logger(LL_INFO, "Performing macOS restore\n");
+@@ -1522,7 +1554,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  		}
  		recovery_client_free(client);
  		logger(LL_DEBUG, "Waiting for device to reconnect in recovery mode...\n");
@@ -178,7 +227,7 @@ index 825e24c..0d00679 100644
  		if (client->mode != MODE_RECOVERY || (client->flags & FLAG_QUIT)) {
  			mutex_unlock(&client->device_event_mutex);
  			if (!(client->flags & FLAG_QUIT)) {
-@@ -1593,7 +1611,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
+@@ -1593,7 +1625,7 @@ int idevicerestore_start(struct idevicerestore_client_t* client)
  	if (client->mode != MODE_RESTORE) {
  		mutex_lock(&client->device_event_mutex);
  		logger(LL_INFO, "Waiting for device to enter restore mode...\n");
