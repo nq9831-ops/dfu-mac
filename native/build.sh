@@ -62,7 +62,7 @@ repo() {  # prints "<url> <ref>" (macOS ships bash 3.2, which has no associative
     libimobiledevice) echo "$L/libimobiledevice.git fa0f79190142bc309307967c058f89c1b36eb6b8" ;;
     libirecovery) echo "$L/libirecovery.git 93c117c29b1f6669bc4ceca8b84e1df06449fe33" ;;
     usbmuxd) echo "$L/usbmuxd.git 3ded00c9985a5108cfc7591a309f9a23d57a8cba" ;;
-    idevicerestore) echo "$L/idevicerestore.git 4b3e847e1d9a1210049a9e3f1d1caa38650c6617" ;;
+    idevicerestore) echo "$L/idevicerestore.git ed14f0693d80947f539c2a7597999fb90ee1dcf9" ;;
     *) echo "unknown repo: $1" >&2; exit 1 ;;
   esac
 }
