@@ -3,10 +3,11 @@ name: Android APK
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -74,3 +75,13 @@ jobs:
           name: DFU-Mac-apk
           path: DFU-Mac.apk
           if-no-files-found: error
+
+      # Tag 构建（v*）额外把 APK 发布到 GitHub Releases，生成公开下载链接。
+      # 幂等：重复运行时若 release 已存在则改为上传/覆盖同名资产。
+      - name: Publish to GitHub Releases (tag builds)
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" DFU-Mac.apk --title "DFU Mac $GITHUB_REF_NAME" --generate-notes \
+            || gh release upload "$GITHUB_REF_NAME" DFU-Mac.apk --clobber
