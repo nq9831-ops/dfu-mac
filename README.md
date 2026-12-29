@@ -49,8 +49,14 @@ adb install DFU-Mac.apk
 ## 使用
 
 1. 打开 **DFU Mac**，下载推荐固件（也可以先下载、再连接 Mac）。已有 `.ipsw` 文件时，点"导入已下载的 IPSW"。
-2. 把数据线接到 Mac 的 **DFU 口**。DFU 口的位置见 Apple 官方
-   [DFU 端口列表](https://support.apple.com/zh-cn/120694)；MacBook 上通常是离转轴/MagSafe 最近的那个左侧 USB‑C 口。
+2. 把数据线接到 Mac 的 **DFU 口**。它外观和普通 USB‑C 一样，位置见 Apple 官方
+   [如何识别 Mac 上的 DFU 端口](https://support.apple.com/zh-cn/120694)（页面更新于 2026‑11）：
+   - **MacBook Air**（Apple 芯片）：2025 年及之后 → 面向左侧**最右**的 USB‑C；更早 → 最左；
+   - **MacBook Pro**（Apple 芯片）：M4 / M5 / M6 的 14 英寸（非 Pro / Max）→ 面向左侧**最右**；其它 → 最左；
+   - **MacBook Neo**：面向左侧最左的 USB‑C；
+   - **iMac / Mac Studio**：背面最右；
+   - **Mac mini**：2025 年及之后 → 背面中间；更早 → 最左；
+   - **Mac Pro**：塔式 → 顶部离电源键最远；机架式 → 正面离电源键最近。
 3. 让 Mac 进入 DFU 模式：
    - **MacBook Air / Pro**：关机后按住 **电源 + 左 Control + 左 Option + 右 Shift** 约 10 秒；松开三颗键、继续按住电源，直到应用显示"DFU"。
    - **Mac mini / iMac / Mac Studio / Mac Pro**：拔掉电源 10 秒，按住 **电源键**的同时插回电源并保持按住，直到应用显示"DFU"。
@@ -88,6 +94,18 @@ adb install DFU-Mac.apk
 恢复中途失败时，Mac 通常会自己回到 DFU 或恢复模式，直接重试即可（已下载的 IPSW 会保留，
 不会重新下载）。
 
+### 已知限制（上游未解决的 issue）
+
+- 几款 Apple silicon 机型在其它平台上用**上游 idevicerestore 最新代码**会在 `RestoreKernelCache`
+  之后一直进不了恢复模式，相关 issue 至今 open：MacBook Pro M1
+  [#769](https://github.com/libimobiledevice/idevicerestore/issues/769)、MacBook M2 Pro 14"
+  [#746](https://github.com/libimobiledevice/idevicerestore/issues/746)、Mac mini M4
+  [#755](https://github.com/libimobiledevice/idevicerestore/issues/755)、MacBook Air M3
+  [#782](https://github.com/libimobiledevice/idevicerestore/issues/782)。本项目的补丁（超时放宽、
+  iBSS 同连接、DFU 打开重试、KIS 隧道）**没有逐一实机验证**是否解决它们；卡在这一步时可以先对照这些
+  issue，或带日志提 issue。
+- 只发布 `arm64-v8a` / Android 11+；其它 ABI 与平板未测试。
+
 ## 工作原理
 
 Android 允许应用通过 [USB 主机 API](https://developer.android.com/develop/connectivity/usb/host)
@@ -99,7 +117,8 @@ Android 允许应用通过 [USB 主机 API](https://developer.android.com/develo
 - **usbmuxd**：作为应用内的线程运行，监听私有 UNIX socket；另加了 **KIS RSM type‑3 隧道**
   （[补丁](native/patches/usbmuxd-kis-tunnel.patch)）——USB2 链路的 Apple silicon Mac 在恢复模式下
   不在总线上枚举 `05ac:12ac`，它藏在 KIS/Debug USB（`05ac:1881`）的 type‑3 通道后面，隧道用虚拟
-  主机控制器把它呈现为普通 usbmuxd 设备。
+  主机控制器把它呈现为普通 usbmuxd 设备；隧道内 mux 帧上限压到 32 KiB（Neo 固件对 48 KiB 帧报
+  read overrun，与 restorekit 的发现一致）。
 - **idevicerestore**（[超时补丁](native/patches/idevicerestore-android-timeouts.patch)）：放宽各阶段的
   重连等待（10–60 秒 → 3 分钟，进入恢复模式 8 分钟），给用户留出点允许 USB 权限弹窗的时间；
   iBSS 之后 3 分钟内没有任何 USB 事件时按"同一连接切换到恢复模式"继续。另有
@@ -186,5 +205,6 @@ debug 签名，tag 构建则直接失败。tag `vX.Y.Z` 必须与 `app/build.gra
 ## 许可证
 
 [GPL-3.0](LICENSE)。捆绑组件及其许可证见 THIRD_PARTY_NOTICES.md。
-Mac、macOS 和 Apple silicon 是 Apple Inc. 的商标。本项目为个人维护版本，
+Mac、macOS 和 Apple silicon 是 Apple Inc. 的商标。本项目是在原版
+[DFU Mac 1.0.0](https://github.com/sirdankdabs/dfu-mac) 基础上维护的版本，
 仓库地址：https://github.com/nq9831-ops/dfu-mac
