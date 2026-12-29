@@ -59,17 +59,18 @@ final class RestoreManager {
 
     void start(String fileName, boolean erase, boolean dryRun, boolean debugForce) throws IOException {
         File ipsw = ipsws.resolve(fileName);
-        if (!dryRun) {
-            checkBattery();
-            checkCacheSpace(ipsw);
-        }
         synchronized (lock) {
+            // 互斥检查放在最前：已有任务在跑就不该再报电量/空间之类的错误
             if (running()) throw new IOException("已有恢复正在进行");
             if (downloads.active()) throw new IOException("请等待下载或导入完成");
             // 仅调试构建：让测试在没有连接 Mac 的情况下也能驱动引擎
             boolean force = debugForce
                     && (ctx.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             if (!usb.hasDevice() && !force) throw new IOException("未连接处于 DFU 模式的 Mac");
+            if (!dryRun) {
+                checkBattery();
+                checkCacheSpace(ipsw);
+            }
             usb.onRestoreStarted();
             restore = idle();
             Util.put(restore, "status", "running");
@@ -79,8 +80,24 @@ final class RestoreManager {
             Util.put(restore, "dry_run", dryRun);
             Util.put(restore, "started", System.currentTimeMillis() / 1000.0);
         }
-        EngineService.start(ctx);
-        Util.startThread("restore", () -> run(ipsw, erase, dryRun));
+        try {
+            EngineService.start(ctx);
+            Util.startThread("restore", () -> run(ipsw, erase, dryRun));
+        } catch (Throwable t) {
+            // 服务/线程起不来时把状态收尾，否则界面会永远停在“正在恢复…”
+            String msg = "无法启动恢复：" + (t.getMessage() != null ? t.getMessage() : t.toString());
+            log.add("[restore] " + msg);
+            fail(msg);
+            throw new IOException(msg);
+        }
+    }
+
+    /** 把状态置为 error（供启动失败与引擎异常收尾用）。 */
+    private void fail(String message) {
+        synchronized (lock) {
+            Util.put(restore, "status", "error");
+            Util.put(restore, "step", message + "。请查看日志。");
+        }
     }
 
     /** 恢复进行时，idevicerestore 的普通进度行就是当前“步骤”。 */
@@ -91,11 +108,11 @@ final class RestoreManager {
     }
 
     /** 过滤纯噪声（告警、调试、空行、过长行），它们不该覆盖“当前步骤”。 */
-    private static boolean isStepLine(String line) {
-        if (line.isEmpty() || line.length() > 120) return false;
+    static boolean isStepLine(String line) {
+        if (line.isEmpty() || line.length() > 160) return false;
         if (line.startsWith("[") || line.startsWith("DEBUG")) return false;
         String lower = line.toLowerCase(Locale.US);
-        return !lower.contains("warning") && !lower.contains("error");
+        return !lower.contains("warning:") && !lower.contains("error:");
     }
 
     void onProgress(int step, double progress) {
@@ -112,6 +129,11 @@ final class RestoreManager {
         int code;
         try {
             code = Engine.nativeRestore(ipsw.getAbsolutePath(), cacheDir.getAbsolutePath(), erase, dryRun);
+        } catch (Throwable t) {
+            // JNI 链接错误 / OOM 等：也必须收尾状态，否则界面永远卡在“正在恢复…”
+            log.add("[idevicerestore 异常] " + t);
+            fail("引擎异常退出：" + (t.getMessage() != null ? t.getMessage() : t.toString()));
+            return;
         } finally {
             wakeLock.release();
         }
@@ -146,9 +168,11 @@ final class RestoreManager {
 
     /** idevicerestore 会把 IPSW 解包到 cache 目录；空间不够时提前失败，避免恢复中途才报错。 */
     private void checkCacheSpace(File ipsw) throws IOException {
+        // 解包后通常不小于压缩包本身：按 1.25 倍预留
+        long need = ipsw.length() + ipsw.length() / 4;
         long free = new StatFs(cacheDir.getAbsolutePath()).getAvailableBytes();
-        if (free < ipsw.length()) {
-            throw new IOException("存储空间不足：解包固件至少需要 " + Util.fmt(ipsw.length())
+        if (free < need) {
+            throw new IOException("存储空间不足：解包固件至少需要 " + Util.fmt(need)
                     + "，当前可用 " + Util.fmt(free));
         }
     }

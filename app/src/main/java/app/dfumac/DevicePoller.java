@@ -64,6 +64,8 @@ final class DevicePoller {
                 }
             }
         }
+        // 查询期间恢复可能刚好开始（USB 已归 idevicerestore）：别把旧设备又写回去
+        if (isRestoring.getAsBoolean()) return;
         String summary = null;
         boolean gone = false;
         synchronized (this) {

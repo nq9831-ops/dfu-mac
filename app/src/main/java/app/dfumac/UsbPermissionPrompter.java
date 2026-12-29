@@ -80,6 +80,8 @@ final class UsbPermissionPrompter {
     void maybeRequest(UsbDevice d) {
         String name = d.getDeviceName();
         long nowMs = System.currentTimeMillis();
+        // 在锁外取：isRestoring 会进 RestoreManager.running()（拿 jobLock），避免持有本锁时跨锁
+        boolean restoring = isRestoring.getAsBoolean();
         boolean ask = false;
         boolean retry = false;
         synchronized (this) {
@@ -89,7 +91,7 @@ final class UsbPermissionPrompter {
             } else if (nowMs - seen >= DELAY_MS) {
                 Long prev = lastAsk.get(name);
                 // 恢复过程中设备会被反复重新枚举，用户很容易错过弹窗，因此持续重试
-                if (prev == null || (isRestoring.getAsBoolean() && nowMs - prev >= RETRY_MS)) {
+                if (prev == null || (restoring && nowMs - prev >= RETRY_MS)) {
                     retry = prev != null;
                     lastAsk.put(name, nowMs);
                     ask = true;

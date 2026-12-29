@@ -31,6 +31,14 @@ function renderDevice(s) {
     $("devSub").textContent = usb.length
       ? "Mac 已连接，正在切换模式。"
       : "Mac 已暂时断开，等待它重新连接（最多 3 分钟），期间请勿拔线。";
+  } else if (s.restore.status === "done") {
+    $("devTitle").textContent = s.restore.dry_run ? "测试完成" : "恢复完成";
+    $("devSub").textContent = s.restore.dry_run
+      ? "未向 Mac 发送任何内容。"
+      : "Mac 会自动重启；看到 Apple 标志后即可拔掉数据线。";
+  } else if (s.restore.status === "error") {
+    $("devTitle").textContent = s.restore.dry_run ? "测试失败" : "恢复失败";
+    $("devSub").textContent = "Mac 通常会自动回到 DFU/恢复模式，可直接重试。";
   } else {
     $("devTitle").textContent = "没有处于 DFU 模式的 Mac";
     $("devSub").textContent = usb.some(u => !u.permission) ? "已连接 Apple 设备，需要授权。"
@@ -79,7 +87,11 @@ async function loadFirmwares(id) {
     });
   } catch (e) {
     $("fwStatus").textContent = "无法访问 ipsw.me：" + e.message + "。请检查网络连接。";
-    loadedFwFor = null;
+    // 保留 loadedFwFor，避免每秒重画一次；与后端 15 s 错误缓存对齐后自动重试
+    setTimeout(() => {
+      if (lastState && lastState.device && lastState.device.PRODUCT === id) loadFirmwares(id);
+      else loadedFwFor = null;
+    }, 15000);
   }
 }
 
@@ -95,7 +107,7 @@ function renderDownload(dl) {
     done: "下载完成并已校验 ✓",
     copying: `正在导入：${fmt(dl.done)}${dl.total ? " / " + fmt(dl.total) : ""} · ${fmt(dl.speed)}/s`,
     imported: "导入完成 ✓ 现在可以在“恢复”中选用它。",
-    cancelled: "已暂停（重新点下载可从断点继续）", error: "错误" };
+    cancelled: "已暂停（重新点下载可从断点继续）", cancelled_import: "已取消导入（需要重新选择文件）", error: "错误" };
   $("dlText").textContent = labels[dl.status] || dl.status;
   $("dlCancel").classList.toggle("hidden", !["running","checking","copying"].includes(dl.status));
   $("dlErr").textContent = dl.error || "";

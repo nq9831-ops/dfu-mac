@@ -44,8 +44,10 @@ final class Core implements Engine.Listener {
 
     private Core(Context ctx) {
         this.ctx = ctx;
-        File ipswDir = new File(ctx.getExternalFilesDir(null), "ipsw");
-        File cacheDir = new File(ctx.getExternalFilesDir(null), "cache");
+        File base = ctx.getExternalFilesDir(null);
+        if (base == null) base = ctx.getFilesDir();   // 外部存储未挂载时退回内部存储
+        File ipswDir = new File(base, "ipsw");
+        File cacheDir = new File(base, "cache");
         ipswDir.mkdirs();
         cacheDir.mkdirs();
         PowerManager.WakeLock wakeLock = ((PowerManager) ctx.getSystemService(Context.POWER_SERVICE))

@@ -66,16 +66,17 @@ final class DownloadManager {
         if (!"https".equals(u.getScheme()) || !(host.endsWith(".apple.com") || host.endsWith(".cdn-apple.com"))) {
             throw new IOException("仅允许从 Apple 服务器下载");
         }
-        String name = new File(u.getPath()).getName();
-        File part = new File(ipswDir, name + ".part");
-        long have = part.exists() ? part.length() : 0;
-        long free = new StatFs(ipswDir.getAbsolutePath()).getAvailableBytes();
-        if (size > 0 && free < size - have) {
-            throw new IOException("空间不足：需要 " + Util.fmt(size - have) + "，可用 " + Util.fmt(free));
-        }
+        String raw = new File(u.getPath()).getName();
+        final String name = raw.isEmpty() ? "firmware.ipsw" : raw;
         synchronized (lock) {
             if (active()) {
                 throw new IOException("已有下载或导入正在进行");
+            }
+            File part = new File(ipswDir, name + ".part");
+            long have = part.exists() ? part.length() : 0;
+            long free = new StatFs(ipswDir.getAbsolutePath()).getAvailableBytes();
+            if (size > 0 && free < size - have) {
+                throw new IOException("空间不足：需要 " + Util.fmt(size - have) + "，可用 " + Util.fmt(free));
             }
             download = new JSONObject();
             Util.put(download, "file", name);
@@ -86,8 +87,15 @@ final class DownloadManager {
             Util.put(download, "error", JSONObject.NULL);
         }
         cancelDownload = false;
-        EngineService.start(ctx);
-        Util.startThread("download", () -> downloadWorker(url, name, sha1));
+        try {
+            EngineService.start(ctx);
+            Util.startThread("download", () -> downloadWorker(url, name, sha1));
+        } catch (Throwable t) {
+            Exception e = new IOException("无法启动下载：" + (t.getMessage() != null ? t.getMessage() : t));
+            log.add("[download] " + e.getMessage());
+            fail(e);
+            throw (IOException) e;
+        }
     }
 
     private void downloadWorker(String url, String name, String sha1) {
@@ -102,7 +110,13 @@ final class DownloadManager {
                 try (InputStream in = new FileInputStream(part)) {
                     byte[] buf = new byte[4 << 20];
                     int n;
-                    while ((n = in.read(buf)) > 0) h.update(buf, 0, n);
+                    while ((n = in.read(buf)) > 0) {
+                        if (cancelDownload) {
+                            set("status", "cancelled");
+                            return;
+                        }
+                        h.update(buf, 0, n);
+                    }
                 }
                 set("status", "running");
             }
@@ -112,6 +126,20 @@ final class DownloadManager {
             c.setRequestProperty("User-Agent", "dfu-mac-android");
             if (have > 0) c.setRequestProperty("Range", "bytes=" + have + "-");
             int code = c.getResponseCode();
+            if (code == 416 && have > 0) {
+                // 本地 .part 与服务器上的文件对不上（被替换/截断过）：删掉分片，从头重下一次
+                log.add("断点续传的位置不被服务器接受（HTTP 416），删除分片后重新下载");
+                c.disconnect();
+                if (!part.delete()) throw new IOException("无法删除旧的下载分片");
+                h.reset();
+                have = 0;
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(20000);
+                c.setReadTimeout(60000);
+                c.setRequestProperty("User-Agent", "dfu-mac-android");
+                code = c.getResponseCode();
+            }
+            if (code >= 400) throw new IOException("HTTP " + code + "：" + c.getResponseMessage());
             boolean append = have > 0 && code == 206;
             if (!append) {
                 h.reset();
@@ -199,8 +227,14 @@ final class DownloadManager {
             }
         }
         cancelDownload = false;
-        EngineService.start(ctx);
-        Util.startThread("import", () -> importWorker(uri, fname));
+        try {
+            EngineService.start(ctx);
+            Util.startThread("import", () -> importWorker(uri, fname));
+        } catch (Throwable t) {
+            Exception e = new IOException("无法启动导入：" + (t.getMessage() != null ? t.getMessage() : t));
+            log.add("[import] " + e.getMessage());
+            fail(e);
+        }
     }
 
     private void importWorker(Uri uri, String fname) {
@@ -228,7 +262,7 @@ final class DownloadManager {
                 if (cancelDownload) {
                     out.close();
                     part.delete();
-                    set("status", "cancelled");
+                    set("status", "cancelled_import");   // 导入不能续传，和下载的“暂停”区分开
                     return;
                 }
                 out.write(buf, 0, n);
