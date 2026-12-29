@@ -209,8 +209,20 @@ final class DownloadManager {
         try (InputStream in = ctx.getContentResolver().openInputStream(uri);
              OutputStream out = new FileOutputStream(part)) {
             if (in == null) throw new IOException("无法打开该文件");
+            // IPSW 是 zip 归档：检查文件头，避免把任意文件当固件导入
+            byte[] magic = new byte[4];
+            int m = 0;
+            while (m < 4) {
+                int r = in.read(magic, m, 4 - m);
+                if (r < 0) break;
+                m += r;
+            }
+            if (m < 4 || magic[0] != 'P' || magic[1] != 'K' || magic[2] != 3 || magic[3] != 4) {
+                throw new IOException("不是有效的 IPSW：缺少 zip 文件头");
+            }
+            out.write(magic);
             byte[] buf = new byte[4 << 20];
-            long done = 0, t0 = System.nanoTime(), b0 = 0;
+            long done = 4, t0 = System.nanoTime(), b0 = 4;
             int n;
             while ((n = in.read(buf)) > 0) {
                 if (cancelDownload) {

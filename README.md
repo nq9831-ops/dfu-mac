@@ -29,6 +29,11 @@ Android 手机 ──USB‑C 转 USB‑C 数据线──▶ Mac（DFU 口）
 2. 在手机上打开它，按提示允许浏览器或文件管理器"安装未知应用"。
 3. 如弹出 Play Protect 警告，选择"仍要安装"。本应用不在 Play 商店上架。
 
+> [!NOTE]
+> 自 **1.0.7** 起，推送 `v*` tag 的构建会自动发布到
+> [GitHub Releases](../../releases)，那里通常有最新的 `DFU-Mac.apk` 可直接下载
+> （Actions Artifacts 的下载仍然可用）。
+
 也可用 USB 调试安装：
 
 ```bash
@@ -36,8 +41,9 @@ adb install DFU-Mac.apk
 ```
 
 > [!NOTE]
-> **覆盖安装**：自 **1.0.1** 起，所有构建（含 CI）使用同一签名密钥，可以直接在旧版本上覆盖升级。
-> 1.0.0 及更早版本签名不同，覆盖升级前需要先卸载旧版本。
+> **覆盖安装**：**1.0.1 – 1.0.9** 共用同一签名密钥，可互相覆盖升级。**1.1.0 起换成新的签名密钥**
+> （旧密钥曾随公开仓库分发，已作废）：从 1.0.9 及更早版本升级到 1.1.0 需先卸载一次。
+> 1.0.0 与 1.0.1 签名也不同，同样需要卸载。
 
 ## 使用
 
@@ -77,11 +83,13 @@ DFU Mac 将 [idevicerestore](https://github.com/libimobiledevice/idevicerestore)
 - **libusb**（[补丁](native/patches/libusb-android-inject.patch)）：应用无法打开
   `/dev/bus/usb`，也收不到 udev 事件，因此每次设备打开都委托给 Java 层
   （`UsbManager.openDevice`），插入/拔出事件由 Java 层注入。
-- **usbmuxd**：作为应用内的一个线程运行，监听私有 UNIX socket。
+- **usbmuxd**：作为应用内的一个线程运行，监听私有 UNIX socket。另加了 KIS/Debug USB 的
+  RSM type-3 隧道（[补丁](native/patches/usbmuxd-kis-tunnel.patch)）：USB2 链路的 Mac 在恢复
+  模式不枚举 `05ac:12ac`，隧道把它从 `05ac:1881` 的通道后面以虚拟主机控制器呈现出来（1.0.8）。
 - **idevicerestore**（[补丁](native/patches/idevicerestore-android-timeouts.patch)）：延长重连
   超时（10–60 秒 → 3 分钟），给用户留出点允许 USB 权限弹窗的时间。
 
-UI 是单个 HTML 页面（[`app/src/main/assets/index.html`](app/src/main/assets/index.html)），
+UI 是 [`app/src/main/assets/`](app/src/main/assets) 下的三个静态文件（`index.html` + `styles.css` + `app.js`），
 运行在 WebView 中，页面通过 `window.DFU`（[`MainActivity.Bridge`](app/src/main/java/app/dfumac/MainActivity.java)）
 调用 [`Core.java`](app/src/main/java/app/dfumac/Core.java) 的小型 JSON API；
 JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
@@ -98,8 +106,11 @@ JNI 桥在 [`native/engine/dfuengine.c`](native/engine/dfuengine.c)。
 app/                           Android 应用
   src/main/java/app/dfumac/
     MainActivity.java          WebView 容器与 window.DFU 桥接（JS ↔ Java）
-    Core.java                  门面：装配子系统、响应 Web UI 的 JSON API
-    UsbMonitor.java            USB 轮询、权限申请、DFU 设备信息
+    Core.java                  门面：装配子系统、/api/state 快照、日志转发
+    Api.java                   JSON API 路由（method/path/body → 各子系统）
+    UsbMonitor.java            USB 轮询、attach/detach 注入
+    UsbPermissionPrompter.java USB 权限申请（延迟、重试、震动、结果日志）
+    DevicePoller.java          DFU/恢复设备信息轮询（模式、型号、CPID、ECID）
     FirmwareApi.java           ipsw.me 固件查询与本机 IPSW 管理
     DownloadManager.java       IPSW 下载（断点续传）与导入
     RestoreManager.java        恢复流程与进度
@@ -107,12 +118,12 @@ app/                           Android 应用
     EngineService.java         前台服务，保持进程存活
     LogStore.java              Web UI 增量拉取用的日志缓冲
     Util.java                  各子系统共用的小工具
-  src/main/assets/index.html   单页 UI
+  src/main/assets/             UI 静态文件：index.html + styles.css + app.js
   src/main/res/                图标、主题、字符串、USB 设备过滤（xml/device_filter.xml）
 native/
   build.sh                     交叉编译全部原生依赖（arm64-v8a）
   engine/dfuengine.c           JNI 桥：libusb 注入、usbmuxd 线程、日志转发
-  patches/                     libusb 与 idevicerestore 的 Android 补丁
+  patches/                     Android 补丁：libusb 注入、usbmuxd KIS 隧道、idevicerestore 两枚
 signing/                       随仓库分发的发布签名（PKCS12）
 docs/                          截图
 .github/workflows/             CI：交叉编译 + 打包 APK
@@ -120,7 +131,7 @@ docs/                          截图
 
 ## 修复记录（本维护版）
 
-本仓库在原 DFU Mac 1.0.0 基础上做了以下修复与改进（1.0.1）：
+本仓库在原 DFU Mac 1.0.0 基础上做了以下修复与改进（1.0.1），之后每版的变更依次列在下面。
 
 1. **DFU → Recovery 同连接切换修复**
    [native/build.sh](native/build.sh) 中 idevicerestore 的固定版本从 `4b3e847` 前移到
@@ -147,6 +158,7 @@ docs/                          截图
 3. **稳定签名，支持覆盖安装**
    新增随仓库分发的发布密钥（`signing/dfumac-release.p12` + `keystore.properties`，PKCS12，
    别名 `dfumac`），CI 与本地构建共用同一签名，1.0.1 及以后的 APK 可以互相覆盖安装。
+   （**1.1.0 起该密钥已轮换且不再入库**，见 1.1.0 修复记录。）
    该密钥仅用于侧载分发；若仓库转公开或密钥泄露请自行更换（更换后使用者需卸载重装一次）。
 4. **全量中文化**
    应用界面、通知与文档全部翻译为简体中文（「恢复（保留数据）」对应 Revive，
@@ -221,6 +233,106 @@ docs/                          截图
   - USB 连接/断开事件从 DEBUG 提升为 INFO，日志中可直接看到设备每次以什么模式、哪个 ECID 出现。
 - versionName `1.0.6`，versionCode `7`。
 
+### 1.0.7
+
+- **修复 A18 Pro 机型（Mac17,5 "Neo"）iBSS 之后无响应**：
+  - `libirecovery` 固定版本由 `93c117c` 前移到 `d767ca5`（含 `kis_watch` 轮询 `2529f28`）：
+    iBSS 之后设备不重新枚举 USB，恢复模式改经 KIS/Debug USB 的 RSM 隧道呈现，需要该轮询
+    才能看到模式切换；
+  - 新增 [idevicerestore-dfu-open-retry.patch](native/patches/idevicerestore-dfu-open-retry.patch)：
+    `irecv_open_with_ecid_and_attempts()` 每次重试开头都会关闭调用方的 client，而
+    `irecv_open_with_ecid()` 在自己的错误路径上释放了 client 却不清 `*pclient`，下一次重试
+    便对同一指针再释放一次（`double free detected in tcache 2`）。这个竞态恰好发生在 iBSS
+    之后：设备从 DFU 重新枚举为恢复模式，第一次 open 赢下 `libusb_open()` 却输在
+    `set_configuration`/`set_interface`。现在改由 `dfu.c` 自己驱动重试并在每次失败后清空
+    指针（移植自 Apache-2.0 的 restorekit）。
+- **tag 构建自动发布 Release**：`.github/workflows/android.yml` 增加 `tags: ['v*']` 触发与
+  `contents: write` 权限，推送 tag 时用 `gh release create` 把 `DFU-Mac.apk` 发布到
+  GitHub Releases（`--generate-notes` 自动生成说明；重复运行则改为上传/覆盖同名资产，幂等）。
+- versionName `1.0.7`，versionCode `8`。
+
+### 1.0.8
+
+- **usbmuxd 内置 KIS RSM type-3 隧道，USB2 链路上的 Mac 走通恢复模式**：A18 Pro 等 USB2 链路的
+  机型（如 Mac17,5 "Neo"）在恢复模式下总线上根本不枚举 `05ac:12ac`——它只存在于 KIS/Debug USB
+  （`05ac:1881`）的 RSM type-3 通道后面。新增
+  usbmuxd-kis-tunnel.patch（新增 `src/usb_kis.c`，
+  1945 行）：
+  - 每个 `1881` 一个 worker 线程：只在门铃显示 type-3 通道时才接管 interface claim（DFU 与
+    recovery 阶段仍归 libirecovery），阶段切换后自动重新发现；
+  - vhci 虚拟主机控制器：控制器/端口/端点管理、EP0 控制传输、bulk 出入信用与 ZLP 规则，
+    通道后面的 `12ac` 以普通 usbmuxd 设备呈现，idevicerestore 经 libusbmuxd 无感使用；
+  - KIS 请求封装与 RSM 环移植自 libirecovery（LGPL-2.1，已在 THIRD_PARTY_NOTICES.md
+    署名），通道协议参照 hydazz/iasis（Apache-2.0）；
+  - 隧道内 `12ac` 的 mux 帧上限压到 32 KiB：Neo 固件对 48 KiB 帧报 read overrun（与
+    restorekit 对 AppleKIS 的发现一致）。
+- versionName `1.0.8`，versionCode `9`。
+
+### 1.0.9
+
+- **跟进上游已修复的问题**（各依赖重新钉到上游最新，本项目补丁均经 `git apply --check` 验证仍可应用）：
+  - OpenSSL `3.5.9` → `3.5.10`、curl `8.22.0` → `8.24.0`（含 CVE 修复的发布版本）；
+  - libtatsu：TSS 请求默认启用 TLS 验证（`tss: Enable TLS verification by default`）、内嵌 Apple Root
+    CA 用于 Apple 服务器、检查 curl/plist 解析结果、保留 ROSE live nonce、`realloc()` 失败处理；
+  - libimobiledevice：`afc` 校验整包/分段长度与截断的文件句柄和位置响应、`afc_receive_data` 校验
+    entire_length/this_length、写错误不再当成成功报告、`idevice` 接收超时不再丢掉半个 TLS record、
+    `notification_proxy` 修复死锁与饥饿；
+  - libusbmuxd：`receive_packet` 校验包与载荷长度、修复 `usbmuxd_events_unsubscribe()` 紧接订阅后
+    的挂死；
+  - libplist：修复 `plist_copy_node()` 栈重分配后的 use-after-free、`node_from_xml()` 错误路径
+    的双重释放、xplist 时间/整数溢出、分配失败时的泄漏与崩溃；
+  - usbmuxd：修复传输提交失败时的缓冲泄漏、重提交失败时清理 RX 传输、初始化控制传输绑定设备生命周期、
+    不再强行为 iBridge/T2（`05ac:8600`）配置、不再把不可用设备留在未配置状态、停止对 `05ac:1905`
+    取消配置、要求 USB mux 接口的三个字段全部匹配；
+  - libusb：Linux 后端（Android 走的就是 linux_usbfs）返回值与 fallthrough 修复；
+  - libimobiledevice-glue：`generate_uuid()` 改用操作系统 CSPRNG（不再用 `rand()`）、为 Android 补上
+    `getifaddrs()/freeifaddrs()`（netlink 实现）；
+  - libirecovery 已是上游最新（未动）；idevicerestore 仅编译器警告修补；libzip 仍为 `v1.11.4`
+    （上游尚无新发布）。
+- **构建脚本 pin 生效修复**：`native/build.sh` 的 `fetch()` 现在记录每个组件的 pin（`.pin-<name>`），
+  pin 变化时重新拉取源码并使该组件旧的构建标记失效。此前只要源码目录已存在就永远沿用旧源码，
+  改了 pin 也编不出新版本。
+- **内部结构整理（无行为变化）**：Android 层把 JSON API 路由从 `Core` 拆为 `Api`，把 USB 权限申请
+  与设备信息轮询从 `UsbMonitor` 拆为 `UsbPermissionPrompter` / `DevicePoller`（顺带清掉一个从未被读取
+  的 `permissionAsked` 字段）；`native/build.sh` 改为按组件分函数（`build_*` / `patch_*` / `link_*`）、
+  目标路径与常量集中、`require_grep`/`require_file` 统一校验错误；UI 的 `index.html` 拆为
+  `index.html` + `styles.css` + `app.js`。
+- versionName `1.0.9`，versionCode `10`。
+
+### 1.1.0
+
+- **安全**
+  - **发布签名密钥轮换**：旧的 `signing/dfumac-release.p12` + `keystore.properties` 曾随公开仓库
+    分发（任何人可签同包名 APK）。现换成新密钥（RSA 4096），密钥与口令都不再入库
+    （`.gitignore` 屏蔽 `keystore.properties` / `signing/*.p12`）；CI 从 GitHub Secrets
+    （`RELEASE_KEYSTORE_BASE64` / `RELEASE_KEYSTORE_PASSWORD` / `RELEASE_KEY_ALIAS`）注入，
+    未配置时 tag 构建直接失败。**1.0.9 及更早版本升级到 1.1.0 需先卸载**。
+  - **`cacert.pem` 固定 SHA-256**：`native/build.sh` 下载后校验
+    `e356a521…0ff2f12`，不匹配即失败（Mozilla 更新根证书集时同步改 `CACERT_SHA256`）。
+  - **依赖 pin 全部改为 commit SHA**：openssl / curl / libzip 原来钉的是可移动的 tag 名，
+    现在与其余 9 个一样钉死 commit（`938b2b4` / `e84766b` / `6f8a0cd`）。
+  - **WebView 收紧**：显式 `setAllowFileAccessFromFileURLs(false)`、
+    `setAllowUniversalAccessFromFileURLs(false)`、`setAllowContentAccess(false)`。
+- **工程**
+  - **恢复前检查磁盘空间**：`RestoreManager.start()` 在 `!dryRun` 时用 `StatFs` 检查 cache 目录
+    至少有 IPSW 大小的可用空间，不足即提前报错（此前只检查电量）。
+  - **新增 JVM 单元测试**（首个测试）：`LogStore`（环形缓冲 / seq / since / 时间戳）、`Util`
+    （fmt / hex / parseLong）、`FirmwareApi`（扩展名大小写、`resolve` 防目录穿越、identifier 校验），
+    `./gradlew test` 通过；CI 增加 `Unit tests` 步骤，测试依赖 `junit:4.13.2` + `org.json`。
+  - **CI 增强**：缓存 `native/build/{src,prefix,.pin-*,.done-*}`（key 取 build.sh / 补丁 / 引擎源码的
+    哈希）；tag 构建校验 `vX.Y.Z` 与 `versionName` 一致。
+  - `UsbMonitor` 记录 `Engine.nativeDeviceAttached()` 的非 0 返回值。
+- **使用体验**
+  - 恢复「当前步骤」只接受像样的进度行（≤120 字符、不含 warning/error、不以 `[`/`DEBUG` 开头），
+    不再被告警或调试输出冲掉；
+  - 「导入已下载的 IPSW」校验 zip 文件头（`PK\x03\x04`），非 zip 直接报错；
+  - 下载按钮「取消」改称「暂停」（行为不变：之后重新点下载可从断点继续），对应文案调整；
+  - 页脚显示版本号（`/api/state` 新增 `version` 字段，来自 `BuildConfig.VERSION_NAME`，
+    `app/build.gradle.kts` 打开 `buildFeatures.buildConfig`）；
+  - 未在充电时日志提示「建议插上充电器」；
+  - 清理仓库里误建的 `~` 目录（Android SDK licenses 的副本）并加入 `.gitignore`。
+- versionName `1.1.0`，versionCode `11`（当前版本）。
+
 ## 从源码构建
 
 环境要求：JDK 17+，Android SDK（NDK r30、platform 36），以及
@@ -237,12 +349,21 @@ sdkmanager "ndk;30.0.16248370" "platforms;android-36" "build-tools;36.0.0"
 
 ```bash
 export ANDROID_HOME=/path/to/android/sdk
-./native/build.sh          # OpenSSL、curl、libzip、libusb、libimobiledevice、usbmuxd、idevicerestore（约 15 分钟）
+./native/build.sh          # 12 个固定版本依赖全部交叉编译（约 15 分钟）
 ./gradlew assembleRelease  # → app/build/outputs/apk/release/app-release.apk
+./gradlew test             # 单元测试（LogStore / Util / FirmwareApi 的纯 JVM 测试）
 ```
 
-签名信息在 `keystore.properties`（随仓库分发，见修复记录第 3 条）；想换成自己的密钥，
-直接替换该文件与 `signing/` 下的密钥库即可。
+`native/build.sh` 的 `repo()` 里钉着每个依赖的确切版本（与 THIRD_PARTY_NOTICES.md
+一致）；源码放在 `native/build/src/<name>/`，每个组件有 `.pin-<name>` / `.done-<name>` 标记：pin 变了
+会自动重取该组件并让旧构建标记失效，想整体重编删掉 `native/build/.done-*` 即可。
+
+**签名**：`keystore.properties` 与 `signing/*.p12` 自 1.1.0 起不再随仓库分发（旧密钥曾公开泄露）。
+本地构建自行生成即可（`keystore.properties` 四项：`storeFile` / `storePassword` / `keyAlias` /
+`keyPassword`）；CI 从仓库 Secrets 注入：`RELEASE_KEYSTORE_BASE64`（PKCS12 的 base64）、
+`RELEASE_KEYSTORE_PASSWORD`、`RELEASE_KEY_ALIAS`。没有可用密钥时 `assembleRelease` 会退回 debug
+签名，tag 构建则会直接失败。tag `vX.Y.Z` 必须与 `app/build.gradle.kts` 的 `versionName` 一致，
+CI 会校验。
 
 ## 许可证
 

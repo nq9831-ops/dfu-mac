@@ -4,12 +4,14 @@ import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.os.BatteryManager;
 import android.os.PowerManager;
+import android.os.StatFs;
 
 import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Locale;
 
 /** 恢复流程：校验电量、调用 idevicerestore，并对外暴露恢复进度。 */
 final class RestoreManager {
@@ -57,7 +59,10 @@ final class RestoreManager {
 
     void start(String fileName, boolean erase, boolean dryRun, boolean debugForce) throws IOException {
         File ipsw = ipsws.resolve(fileName);
-        if (!dryRun) checkBattery();
+        if (!dryRun) {
+            checkBattery();
+            checkCacheSpace(ipsw);
+        }
         synchronized (lock) {
             if (running()) throw new IOException("已有恢复正在进行");
             if (downloads.active()) throw new IOException("请等待下载或导入完成");
@@ -78,13 +83,19 @@ final class RestoreManager {
         Util.startThread("restore", () -> run(ipsw, erase, dryRun));
     }
 
-    /** 恢复进行时，idevicerestore 的输出行就是当前“步骤”。 */
+    /** 恢复进行时，idevicerestore 的普通进度行就是当前“步骤”。 */
     void onLog(String line) {
         synchronized (lock) {
-            if (running() && !line.startsWith("[") && !line.startsWith("DEBUG")) {
-                Util.put(restore, "step", line);
-            }
+            if (running() && isStepLine(line)) Util.put(restore, "step", line);
         }
+    }
+
+    /** 过滤纯噪声（告警、调试、空行、过长行），它们不该覆盖“当前步骤”。 */
+    private static boolean isStepLine(String line) {
+        if (line.isEmpty() || line.length() > 120) return false;
+        if (line.startsWith("[") || line.startsWith("DEBUG")) return false;
+        String lower = line.toLowerCase(Locale.US);
+        return !lower.contains("warning") && !lower.contains("error");
     }
 
     void onProgress(int step, double progress) {
@@ -127,6 +138,18 @@ final class RestoreManager {
         int level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
         if (level > 0 && level < 30 && !bm.isCharging()) {
             throw new IOException("当前电量 " + level + "%。开始前请先充电到 30% 以上。");
+        }
+        if (!bm.isCharging()) {
+            log.add("[提示] 手机未在充电：恢复通常需要 15–40 分钟，建议插上充电器。");
+        }
+    }
+
+    /** idevicerestore 会把 IPSW 解包到 cache 目录；空间不够时提前失败，避免恢复中途才报错。 */
+    private void checkCacheSpace(File ipsw) throws IOException {
+        long free = new StatFs(cacheDir.getAbsolutePath()).getAvailableBytes();
+        if (free < ipsw.length()) {
+            throw new IOException("存储空间不足：解包固件至少需要 " + Util.fmt(ipsw.length())
+                    + "，当前可用 " + Util.fmt(free));
         }
     }
 

@@ -40,6 +40,7 @@ final class Core implements Engine.Listener {
     private final UsbMonitor usb;
     private final DownloadManager downloads;
     private final RestoreManager restores;
+    private final Api api;
 
     private Core(Context ctx) {
         this.ctx = ctx;
@@ -58,6 +59,7 @@ final class Core implements Engine.Listener {
         usb = new UsbMonitor(ctx, usbManager, log, this::isRestoring);
         downloads = new DownloadManager(ctx, ipswDir, wakeLock, log, jobLock);
         restores = new RestoreManager(ctx, cacheDir, wakeLock, ipsws, downloads, usb, log, jobLock);
+        api = new Api(ipsws, downloads, restores, usb, log);
 
         Engine.usbManager = usbManager;
         Engine.listener = this;
@@ -77,48 +79,16 @@ final class Core implements Engine.Listener {
     // ------------------------------------------------------------------ 供 Web UI 使用的 API
 
     String handle(String method, String path, String body) {
-        try {
-            Uri uri = Uri.parse("app://x" + path);
-            JSONObject b = body == null || body.isEmpty() ? new JSONObject() : new JSONObject(body);
-            switch (method + " " + uri.getPath()) {
-                case "GET /api/state":
-                    return state(Util.parseLong(uri.getQueryParameter("since"))).toString();
-                case "GET /api/firmwares":
-                    return ipsws.firmwares(uri.getQueryParameter("id")).toString();
-                case "GET /api/ipsws":
-                    return ipsws.localIpsws().toString();
-                case "POST /api/download":
-                    downloads.start(b.getString("url"), b.optString("sha1", null), b.optLong("size", 0));
-                    break;
-                case "POST /api/download/cancel":
-                    downloads.cancel();
-                    break;
-                case "POST /api/restore":
-                    restores.start(b.getString("file"), b.optBoolean("erase"), b.optBoolean("dry_run"),
-                            b.optBoolean("debug_force"));
-                    break;
-                case "POST /api/ipsws/delete":
-                    if (!ipsws.resolve(b.getString("file")).delete()) throw new IOException("无法删除该文件");
-                    break;
-                case "POST /api/log/clear":
-                    log.clear();
-                    break;
-                case "POST /api/usb/request":
-                    usb.requestPermissionAgain();
-                    break;
-                default:
-                    return error("未找到");
+        Uri uri = Uri.parse("app://x" + path);
+        // /api/state 需要跨子系统的一致性快照（jobLock），留在 Core 内部组装
+        if ("GET".equals(method) && "/api/state".equals(uri.getPath())) {
+            try {
+                return state(Util.parseLong(uri.getQueryParameter("since"))).toString();
+            } catch (Exception e) {
+                return Api.error(e.getMessage() != null ? e.getMessage() : e.toString());
             }
-            return "{\"ok\":true}";
-        } catch (Exception e) {
-            return error(e.getMessage() != null ? e.getMessage() : e.toString());
         }
-    }
-
-    private static String error(String msg) {
-        JSONObject o = new JSONObject();
-        Util.put(o, "error", msg);
-        return o.toString();
+        return api.handle(method, path, body);
     }
 
     private JSONObject state(long since) throws JSONException {
@@ -135,6 +105,7 @@ final class Core implements Engine.Listener {
         for (String line : log.since(since)) lines.put(line);
         s.put("log", lines);
         s.put("log_next", log.seq());
+        s.put("version", BuildConfig.VERSION_NAME);
         return s;
     }
 

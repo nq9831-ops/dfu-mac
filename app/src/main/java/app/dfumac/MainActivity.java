@@ -105,6 +105,10 @@ public class MainActivity extends Activity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        // UI 只从 android_asset 加载，不需要跨源文件访问或 content:// 访问，显式收紧。
+        s.setAllowFileAccessFromFileURLs(false);
+        s.setAllowUniversalAccessFromFileURLs(false);
+        s.setAllowContentAccess(false);
         web.setBackgroundColor(getColor(R.color.bg));
         web.addJavascriptInterface(new Bridge(this), "DFU");
         // 页面里的外链（例如仓库地址）必须交给系统浏览器：一旦 WebView 导航到远程页面，

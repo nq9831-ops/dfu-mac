@@ -9,14 +9,13 @@ app/src/main/assets/cacert.pem
 captures/
 
 # 本机配置与密钥
+# 发布签名自 1.1.0 起不再随仓库分发（旧密钥曾公开泄露）：本地自备 keystore.properties
+# 与签名密钥；CI 通过 GitHub Secrets（RELEASE_KEYSTORE_BASE64 等）注入。
 local.properties
 keystore.properties
+signing/*.p12
 *.jks
 *.keystore
-
-# CI 稳定签名：密钥库随仓库分发（私有仓库），让每次构建的 APK 可互相覆盖安装。
-# 仓库转公开或密钥泄露时请更换（重新生成 keystore + keystore.properties，使用者需卸载重装一次）。
-!keystore.properties
 
 # IDE / 系统
 .idea/
@@ -27,3 +26,6 @@ keystore.properties
 
 # 发布产物
 dist/
+
+# 误建的家目录副本（历史遗留）
+~

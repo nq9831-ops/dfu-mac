@@ -47,8 +47,45 @@ jobs:
       # (OpenSSL, curl, libzip, libusb, the libimobiledevice stack, usbmuxd, idevicerestore),
       # applies the Android patches, and cross-compiles the arm64-v8a libraries into
       # app/src/main/jniLibs/arm64-v8a.
+      - name: Cache native build
+        uses: actions/cache@v4
+        with:
+          path: |
+            native/build/src
+            native/build/prefix
+            native/build/.pin-*
+            native/build/.done-*
+          key: native-${{ runner.os }}-${{ hashFiles('native/build.sh', 'native/patches/*.patch', 'native/engine/dfuengine.c') }}
+          restore-keys: |
+            native-${{ runner.os }}-
+
       - name: Build native libraries
         run: ./native/build.sh
+
+      # 发布签名自 1.1.0 起不再随仓库分发（旧密钥曾公开泄露）：从仓库 Secrets 注入。
+      # RELEASE_KEYSTORE_BASE64 / RELEASE_KEYSTORE_PASSWORD / RELEASE_KEY_ALIAS
+      - name: Materialize signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > signing/dfumac-release.p12
+            cat > keystore.properties <<EOF
+          storeFile=signing/dfumac-release.p12
+          storePassword=$KEYSTORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEYSTORE_PASSWORD
+          EOF
+          elif [ -f keystore.properties ] && [ -f signing/dfumac-release.p12 ]; then
+            echo "Using keystore.properties from the checkout."
+          else
+            echo "::warning::No signing secrets configured — the release APK will be signed with the debug key."
+            case "$GITHUB_REF" in
+              refs/tags/*) echo "::error::Tag builds require the release signing secrets."; exit 1 ;;
+            esac
+          fi
 
       - name: Build release APK
         run: ./gradlew assembleRelease --no-daemon
@@ -56,11 +93,23 @@ jobs:
       - name: Lint
         run: ./gradlew lintRelease --no-daemon
 
+      - name: Unit tests
+        run: ./gradlew test --no-daemon
+
       - name: Verify APK signature
         run: |
           APK=app/build/outputs/apk/release/app-release.apk
           BT="$(find "$ANDROID_HOME/build-tools" -maxdepth 1 -mindepth 1 -type d | sort -V | tail -1)"
           "$BT/apksigner" verify --print-certs "$APK"
+
+      - name: Verify tag matches versionName
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          V="$(grep -oE 'versionName *= *"[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)"/\1/')"
+          if [ "v$V" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match versionName $V (expected v$V)"; exit 1
+          fi
+          echo "Tag $GITHUB_REF_NAME matches versionName $V"
 
       - name: Collect APK
         run: |

@@ -146,7 +146,7 @@ final class FirmwareApi {
     }
 
     /** 扩展名大小写不敏感：从浏览器下载的文件常常是 .IPSW。 */
-    private static boolean isIpsw(String name) {
+    static boolean isIpsw(String name) {
         return name != null && name.toLowerCase(Locale.US).endsWith(".ipsw");
     }
 }
