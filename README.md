@@ -15,7 +15,7 @@ Android 手机 ──USB‑C 转 USB‑C 数据线──▶ Mac（DFU 口）
 > 刷机固件本质上存在风险。**抹掉并恢复**会清空 Mac 磁盘；**恢复（保留数据）**虽然保留数据但无法保证。
 > 请提前尽量备份。本项目按"现状"提供，不作任何担保（见 LICENSE）。本项目与 Apple 公司无关联，也未获其认可。
 
-当前版本 **1.1.1**（versionCode 12），只提供 `arm64-v8a` 一个 ABI。
+当前版本 **1.1.2**（versionCode 13），只提供 `arm64-v8a` 一个 ABI。
 
 ## 硬件与网络要求
 
@@ -94,16 +94,30 @@ adb install DFU-Mac.apk
 恢复中途失败时，Mac 通常会自己回到 DFU 或恢复模式，直接重试即可（已下载的 IPSW 会保留，
 不会重新下载）。
 
-### 已知限制（上游未解决的 issue）
+### 已知限制（上游 idevicerestore issue 与社区结论）
 
-- 几款 Apple silicon 机型在其它平台上用**上游 idevicerestore 最新代码**会在 `RestoreKernelCache`
-  之后一直进不了恢复模式，相关 issue 至今 open：MacBook Pro M1
-  [#769](https://github.com/libimobiledevice/idevicerestore/issues/769)、MacBook M2 Pro 14"
-  [#746](https://github.com/libimobiledevice/idevicerestore/issues/746)、Mac mini M4
-  [#755](https://github.com/libimobiledevice/idevicerestore/issues/755)、MacBook Air M3
-  [#782](https://github.com/libimobiledevice/idevicerestore/issues/782)。本项目的补丁（超时放宽、
-  iBSS 同连接、DFU 打开重试、KIS 隧道）**没有逐一实机验证**是否解决它们；卡在这一步时可以先对照这些
-  issue，或带日志提 issue。
+几款 Apple silicon 机型会在 `RestoreKernelCache` 之后进不了恢复模式（idevicerestore 报
+`Device failed to enter restore mode.`，随后 `Device reconnected in Recovery mode`）：
+MacBook Pro M1 [#769](https://github.com/libimobiledevice/idevicerestore/issues/769)、
+MacBook M2 Pro 14" [#746](https://github.com/libimobiledevice/idevicerestore/issues/746)、
+Mac mini M4 [#755](https://github.com/libimobiledevice/idevicerestore/issues/755)、
+MacBook Air M3 [#782](https://github.com/libimobiledevice/idevicerestore/issues/782)。这些 issue 至今 open。
+
+社区（[#782 里 adeci 的评论](https://github.com/libimobiledevice/idevicerestore/issues/782#issuecomment-4887168734)、
+#755、#769）定位的根因与解法：
+
+- **根因**：usbmuxd 的「lockdownd preflight」——设备以恢复模式重新出现时它会去连 lockdownd 配对，
+  失败（`lockdown error -8`）会把恢复模式的交接搅乱。
+- **解法**：usbmuxd 用 `-p` 禁用 lockdownd preflight；用独立 usbmuxd 的 UNIX socket，并让
+  idevicerestore 通过 `USBMUXD_SOCKET_ADDRESS=UNIX:<socket>` 指向它；再放宽重连等待。
+
+**本项目已经按这套配置运行**：usbmuxd 以 `--without-preflight` 编译（preflight 代码不编入，
+等价于 `-p`），启动参数再由 `native/engine/dfuengine.c` 显式带上 `-p`；用私有 socket
+（`USBMUXD_SOCKET_ADDRESS=UNIX:<filesDir>/usbmuxd.sock`）；重连等待放宽到 3 分钟 / 进入恢复模式
+8 分钟；`05ac:12ac` 的 mux 帧上限 32 KiB、KIS 隧道等见上。个别机型（如 #782 的 Mac15,13）
+即使按这套配置仍被报告会在 2–3 秒后重启回恢复模式——那是上游尚未解决的问题；遇到时请对照上述 issue，
+或带日志提 issue。
+
 - 只发布 `arm64-v8a` / Android 11+；其它 ABI 与平板未测试。
 
 ## 工作原理
@@ -114,7 +128,8 @@ Android 允许应用通过 [USB 主机 API](https://developer.android.com/develo
 
 - **libusb**（[补丁](native/patches/libusb-android-inject.patch)）：应用打不开 `/dev/bus/usb`，也收不到
   udev 事件，所以每次打开设备都委托给 Java 层（`UsbManager.openDevice`），插入/拔出事件由 Java 层注入。
-- **usbmuxd**：作为应用内的线程运行，监听私有 UNIX socket；另加了 **KIS RSM type‑3 隧道**
+- **usbmuxd**：作为应用内的线程运行，监听私有 UNIX socket（`--without-preflight` 构建，并传 `-p`
+  禁用 lockdownd preflight）；另加了 **KIS RSM type‑3 隧道**
   （[补丁](native/patches/usbmuxd-kis-tunnel.patch)）——USB2 链路的 Apple silicon Mac 在恢复模式下
   不在总线上枚举 `05ac:12ac`，它藏在 KIS/Debug USB（`05ac:1881`）的 type‑3 通道后面，隧道用虚拟
   主机控制器把它呈现为普通 usbmuxd 设备；隧道内 mux 帧上限压到 32 KiB（Neo 固件对 48 KiB 帧报

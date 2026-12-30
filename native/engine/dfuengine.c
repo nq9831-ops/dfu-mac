@@ -129,7 +129,12 @@ static char g_sock_arg[512];
 static void *usbmuxd_thread(void *arg)
 {
 	(void)arg;
-	char *argv[] = { "usbmuxd", "-f", "-v", "-S", g_sock_arg, "-P", "NONE", NULL };
+	/* -p: 禁用 lockdownd preflight。该二进制本身也以 --without-preflight 编译（preflight 代码
+	 * 不编入，等价于 -p）。若不关，usbmuxd 会在设备以恢复模式重现时尝试 lockdownd 配对，
+	 * 失败（lockdown error -8）会把恢复模式交接搅乱——这正是上游 idevicerestore 若干
+	 * Apple silicon 机型“RestoreKernelCache 后进不了恢复模式” issue（#769 #746 #755 #782）
+	 * 的已知根因/解法之一。 */
+	char *argv[] = { "usbmuxd", "-f", "-v", "-p", "-S", g_sock_arg, "-P", "NONE", NULL };
 	int r = usbmuxd_main(7, argv);
 	fprintf(stderr, "usbmuxd exited (code %d)\n", r);
 	return NULL;
